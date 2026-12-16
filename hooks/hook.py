@@ -173,7 +173,9 @@ def _excluded_by(file_path: str, root: str, patterns: list) -> bool:
     abs_path = file_path.replace("\\", "/")
     root_s = root.replace("\\", "/").rstrip("/")
     candidates = [abs_path]
-    if root_s and abs_path.startswith(root_s + "/"):
+    # normcase: on Windows `root` arrives lower-cased and the path as spelled, so
+    # a plain prefix test never matched and no folder exclude applied.
+    if root_s and os.path.normcase(abs_path[:len(root_s) + 1]) == os.path.normcase(root_s + "/"):
         rel = abs_path[len(root_s) + 1:]
         parts = [p for p in rel.split("/") if p]
         candidates.append(rel)
@@ -975,6 +977,15 @@ def _deletion(words: list):
     return recursive, operands
 
 
+def _entry_dev(entry) -> int:
+    """The filesystem a directory entry is on. Windows leaves `st_dev` 0 in
+    `DirEntry.stat()`, which made every subdirectory look like a mount point
+    and so kept the walk in its top directory."""
+    if os.name == "nt":
+        return os.lstat(entry.path).st_dev
+    return entry.stat(follow_symlinks=False).st_dev
+
+
 def _walk_files(top: str, cap: int = None, skip=None, entries: list = None):
     """`(files, overflow)` — the regular files under `top`, never following a
     symlink, never entering `.git`, never leaving `top`'s filesystem. `skip`
@@ -1013,7 +1024,7 @@ def _walk_files(top: str, cap: int = None, skip=None, entries: list = None):
                     if e.is_dir(follow_symlinks=False):
                         if skip is not None and skip(e.path):
                             continue
-                        if e.stat(follow_symlinks=False).st_dev != device:
+                        if _entry_dev(e) != device:
                             continue          # a mount point: another filesystem
                         stack.append(e.path)
                     elif e.is_file(follow_symlinks=False):
@@ -2283,6 +2294,11 @@ def _scan_command(command: str, cwd: str | None = None, _depth: int = 0):
                     unresolved.append(tok)
                 return
             tok = expanded
+        # A backslash still here survived the lexer (quoted, an expanded value, or
+        # a path we joined), so on Windows it is a separator. Speculative words
+        # only when they carry a drive: `foo\\.go` in a regex is not a path.
+        if os.sep == "\\" and (not require_shape or _DRIVE_RE.match(tok)):
+            tok = tok.replace("\\", "/")
         if not _plausible(tok):
             return
         # require_shape marks the speculative pass. Explicit targets (redirection,
@@ -2657,6 +2673,10 @@ def _prepare(file_path: str, cwd: str):
     logging why it is skipped. Reads the file; touches no session."""
     if not os.path.isabs(file_path):
         file_path = os.path.normpath(os.path.join(cwd, file_path))
+    elif os.name == "nt":
+        # `C:/proj/x.go` from a shell command: the session is keyed by the
+        # spelling VS Code uses, `C:\\proj\\x.go`.
+        file_path = os.path.normpath(file_path)
 
     workspace_root = workspace_root_for_file(file_path, cwd)
     if workspace_root is None:

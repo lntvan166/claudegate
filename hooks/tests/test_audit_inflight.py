@@ -28,7 +28,7 @@ class AuditInflightTest(unittest.TestCase):
 
     def run_hook(self, payload):
         return subprocess.run([sys.executable, HOOK], input=json.dumps(payload), text=True,
-                              capture_output=True, env=dict(os.environ, HOME=self.home))
+                              capture_output=True, env=dict(os.environ, HOME=self.home, USERPROFILE=self.home))
 
     def bash(self, command, **extra):
         p = {"tool_name": "Bash", "cwd": self.root, "session_id": "s",
@@ -61,6 +61,7 @@ class AuditInflightTest(unittest.TestCase):
         self.assertEqual(self.record("t2")["captured"], [])
         self.assertEqual(self.record("t2")["alreadyPending"], [os.path.join(self.root, "f.go")])
 
+    @unittest.skipIf(os.name == "nt", "POSIX modes")
     def test_inflight_is_private(self):
         self.run_hook(self.bash("sed -i s/a/b/ f.go", tool_use_id="t1"))
         self.assertEqual(os.stat(self.inflight).st_mode & 0o777, 0o700)
@@ -163,7 +164,7 @@ class AuditInflightTest(unittest.TestCase):
         self.assertEqual((r.returncode, r.stdout, r.stderr), (0, "", ""))
         sessions = os.path.join(self.cg, "sessions")
         body = "".join(open(os.path.join(sessions, n)).read() for n in os.listdir(sessions))
-        self.assertIn(os.path.join(self.root, "f.go"), body)
+        self.assertIn(json.dumps(os.path.join(self.root, "f.go")), body)
 
 
 if __name__ == "__main__":
