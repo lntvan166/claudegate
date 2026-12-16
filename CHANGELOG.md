@@ -7,6 +7,25 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 ---
 
+## [1.18.1] — 2026-12-16
+
+### Fixed
+
+- **Windows: changes are captured when Git for Windows is installed.** The hook was registered as a plain path, `C:\Users\…\hook.bat`. Claude Code runs hooks through Git Bash, which drops the backslashes, so the hook was never found and the Pending panel stayed on "No changes captured yet" ([#2](https://github.com/lntvan166/claudegate/issues/2)). The hook is now registered as a command that Git Bash and PowerShell both run, including when your user name has a space or an accent in it.
+- **Verify Setup tests the command Claude Code really runs.** It used to run the hook script directly, so every check was green while the registered command failed on every edit. It now runs the registered command in the shell Claude Code uses, and shows a failure when that fails.
+- **Windows: `rm -r` captures files in subfolders.** Only the files directly inside the deleted folder were captured. The capture audit had the same problem and never looked below the top folder of a workspace.
+- **Windows: folders in `claudegate.exclude` are skipped by the hook.** A pattern such as `.superpowers/sdd` hid its files in the panel, but the hook still captured them.
+- **Windows: manifests and paths with a backslash are captured.** `go mod tidy`, `npm install` and similar commands did not capture the files they rewrite, and a quoted Windows path or one built from a variable was dropped. A file written as `C:/x` is now stored under the same name VS Code uses.
+- **The capture audit no longer reports Claude's own files as missed** when `~/.claude` is a symlink into the workspace and a folder above the workspace is a symlink too, as `/var` is on macOS.
+
+### Internal
+
+- The hook tests now run on Windows in CI. They were skipped without an error, which is how these bugs went unnoticed. A new test runs the registered command through Git Bash and PowerShell.
+
+### Notes
+
+- **No need to re-run Setup Hook.** An existing Windows setup is repaired when the extension starts, and the new `hook.py` and `audit.py` are copied over automatically.
+
 ## [1.18.0] — 2026-11-27
 
 ### Added
