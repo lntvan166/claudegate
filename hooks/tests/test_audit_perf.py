@@ -129,7 +129,7 @@ class AuditPerfTest(unittest.TestCase):
             with open(log) as f:
                 last = json.loads(f.readlines()[-1])
             print("\n  audit.py process, 7 MB session + 1 change: %.1f ms" % ms, file=sys.stderr)
-            self.assertEqual(last["missed"], [target])
+            self.assertEqual(last["missed"], [os.path.normcase(target)])
             self.assertLess(ms, limit(35))
         finally:
             os.remove(session)

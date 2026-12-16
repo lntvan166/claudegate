@@ -52,7 +52,7 @@ class AuditTestBase(unittest.TestCase):
             f.write(body)
         t = (self.start + 100) / 1000.0 if changed else self.old
         os.utime(p, (t, t))
-        return p
+        return os.path.normcase(p)     # as the scan spells it on Windows
 
     def record(self, tid="t1", captured=(), implicit=False, background=False, started=None,
                already=(), cwd=None):
@@ -405,6 +405,7 @@ class AuditClassifyTest(AuditTestBase):
         audit.run(self.payload())
         self.assertEqual(self.one()["missed"], [a])
 
+    @unittest.skipIf(os.name == "nt", "POSIX modes")
     def test_audit_files_private(self):
         self.put("a.go", changed=True)
         self.record()
@@ -490,7 +491,7 @@ class AuditScanTest(AuditTestBase):
             link = os.path.join(d, "home")
             os.symlink(self.home, link)
             changed, _ = audit.scan_changed([os.path.join(link, "project")], self.start - 1000)
-        self.assertEqual([os.path.join(link, "project", "a.go")], changed)
+        self.assertEqual([os.path.normcase(os.path.join(link, "project", "a.go"))], changed)
 
     def test_git_timeout_capped_by_run_budget(self):
         # The run budget (300 ms) bounds walk + git; each check-ignore call
@@ -644,6 +645,7 @@ class AuditProcessTest(AuditTestBase):
         os.makedirs(os.path.join(self.root, ".git"), exist_ok=True)
         return dict(os.environ, HOME=self.home, USERPROFILE=self.home, PATH=bindir + os.pathsep + os.environ["PATH"])
 
+    @unittest.skipIf(os.name == "nt", "the fake git is a shell script")
     def test_slow_git_bounded_by_run_deadline(self):
         env = self.fake_git("exec sleep 2")
         a = self.put("a.go", changed=True)

@@ -35,6 +35,16 @@ def session_file_for(claudegate_dir, root):
     return os.path.join(claudegate_dir, "sessions", f"{h}.json")
 
 
+def native(*parts):
+    """`os.path.join` in the platform's spelling: `sub/x.go` is `sub\\x.go`."""
+    return os.path.normpath(os.path.join(*parts))
+
+
+def sh(path):
+    """A path as typed unquoted in a shell command: bash eats backslashes."""
+    return path.replace("\\", "/")
+
+
 def paths(cmd, cwd=None):
     """Just the candidate tokens. `paths_from_command` returns (path, cwd) pairs
     because a relative target resolves against the directory the command runs
@@ -48,9 +58,9 @@ def targets(cmd, cwd):
     out = []
     for path, path_cwd in hook.paths_from_command(cmd, cwd):
         if os.path.isabs(path):
-            out.append(path)
+            out.append(os.path.normpath(path))
         elif path_cwd:
-            out.append(os.path.normpath(os.path.join(path_cwd, path)))
+            out.append(os.path.normpath(native(path_cwd, path)))
     return out
 
 
@@ -276,7 +286,7 @@ class SpeculativeHarvestTest(unittest.TestCase):
         self.addCleanup(shutil.rmtree, self.tmp, ignore_errors=True)
 
     def write(self, rel, body="x"):
-        full = os.path.join(self.tmp, rel)
+        full = native(self.tmp, rel)
         os.makedirs(os.path.dirname(full), exist_ok=True)
         with open(full, "w") as fh:
             fh.write(body)
@@ -331,9 +341,9 @@ class SpeculativeHarvestTest(unittest.TestCase):
         # An absolute path needs no cwd to be checked. Requiring one dropped
         # real absolute candidates once the cwd could become unknown.
         full = self.write("scripts/build")
-        cmd = "p=%s\nopen(p,'w').write(s)" % full
-        self.assertIn(full, paths(cmd, None))
-        self.assertIn(full, paths(cmd, self.tmp))
+        cmd = "p=%s\nopen(p,'w').write(s)" % sh(full)
+        self.assertIn(sh(full), paths(cmd, None))
+        self.assertIn(sh(full), paths(cmd, self.tmp))
 
     def test_new_file_with_an_extension_is_still_captured(self):
         # The common create case: the file does NOT exist yet, and must still be
@@ -442,9 +452,9 @@ class ShapeNoiseTest(unittest.TestCase):
         self.assertIn("features/x/commits.yaml", got)
 
     def test_extensionless_or_unusual_file_on_disk_is_still_captured(self):
-        os.makedirs(os.path.join(self.tmp, "ci"))
+        os.makedirs(native(self.tmp, "ci"))
         for rel in ("ci/devi", "ci/build.Groovy", ".envrc"):
-            with open(os.path.join(self.tmp, rel), "w") as f:
+            with open(native(self.tmp, rel), "w") as f:
                 f.write("x")
         got = self.got("python3 - <<'PY'\n"
                        "for p in ['ci/devi', 'ci/build.Groovy', '.envrc']:\n"
@@ -467,7 +477,7 @@ class ShapeNoiseTest(unittest.TestCase):
         self.assertIn("ci/test-release.sh", got)
 
     def test_existing_file_with_a_space_is_still_captured(self):
-        with open(os.path.join(self.tmp, "Team Report.json"), "w") as f:
+        with open(native(self.tmp, "Team Report.json"), "w") as f:
             f.write("{}")
         got = self.got("python3 - <<'PY'\nopen('Team Report.json', 'w').write(s)\nPY")
         self.assertEqual(["Team Report.json"], got)
@@ -587,7 +597,7 @@ class CdAwareResolutionTest(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.mkdtemp()
         self.addCleanup(shutil.rmtree, self.tmp, ignore_errors=True)
-        self.sub = os.path.join(self.tmp, "sub")
+        self.sub = native(self.tmp, "sub")
         os.makedirs(self.sub)
 
     def test_absolute_cd_relocates_a_heredoc_target(self):
@@ -595,36 +605,36 @@ class CdAwareResolutionTest(unittest.TestCase):
             "cd %s && python3 - <<'PY'\n"
             "p = pathlib.Path('manager/biz/rule.go')\n"
             "p.write_text(s)\n"
-            "PY" % self.sub
+            "PY" % sh(self.sub)
         )
         self.assertEqual(
-            [os.path.join(self.sub, "manager/biz/rule.go")],
+            [native(self.sub, "manager/biz/rule.go")],
             targets(cmd, self.tmp),
         )
 
     def test_relative_cd_relocates_an_in_place_tool_target(self):
         cmd = "cd sub && sed -i 's/a/b/' x.go"
-        self.assertIn(os.path.join(self.sub, "x.go"), targets(cmd, self.tmp))
+        self.assertIn(native(self.sub, "x.go"), targets(cmd, self.tmp))
 
     def test_relative_cd_relocates_a_redirection_target(self):
         cmd = "cd sub && cat > gen.go <<EOF\nx\nEOF"
-        self.assertEqual([os.path.join(self.sub, "gen.go")], targets(cmd, self.tmp))
+        self.assertEqual([native(self.sub, "gen.go")], targets(cmd, self.tmp))
 
     def test_cd_is_applied_in_order_not_to_the_whole_command(self):
         # a.go is written BEFORE the cd and must still resolve against the base.
         cmd = "sed -i 's/a/b/' a.go && cd sub && sed -i 's/a/b/' b.go"
         self.assertEqual(
-            [os.path.join(self.tmp, "a.go"), os.path.join(self.sub, "b.go")],
+            [native(self.tmp, "a.go"), native(self.sub, "b.go")],
             targets(cmd, self.tmp),
         )
 
     def test_cd_dotdot_walks_back_up(self):
         cmd = "cd sub && cd .. && sed -i 's/a/b/' top.go"
-        self.assertEqual([os.path.join(self.tmp, "top.go")], targets(cmd, self.tmp))
+        self.assertEqual([native(self.tmp, "top.go")], targets(cmd, self.tmp))
 
     def test_absolute_target_is_unaffected_by_cd(self):
-        other = os.path.join(self.tmp, "other.go")
-        cmd = "cd sub && sed -i 's/a/b/' %s" % other
+        other = native(self.tmp, "other.go")
+        cmd = "cd sub && sed -i 's/a/b/' %s" % sh(other)
         self.assertEqual([other], targets(cmd, self.tmp))
 
     def test_unknowable_cd_drops_later_relative_targets(self):
@@ -651,19 +661,19 @@ class CdAwareResolutionTest(unittest.TestCase):
         # An extensionless speculative candidate is kept only if it exists. It
         # exists under sub/, not under the session cwd, so the probe has to look
         # in the directory the command actually runs in.
-        os.makedirs(os.path.join(self.sub, "scripts"))
-        with open(os.path.join(self.sub, "scripts", "build"), "w") as fh:
+        os.makedirs(native(self.sub, "scripts"))
+        with open(native(self.sub, "scripts", "build"), "w") as fh:
             fh.write("x")
         cmd = "cd sub && p=scripts/build\nopen(p,'w').write(s)"
         self.assertEqual(
-            [os.path.join(self.sub, "scripts/build")], targets(cmd, self.tmp)
+            [native(self.sub, "scripts/build")], targets(cmd, self.tmp)
         )
 
     def test_same_relative_path_under_two_directories_is_two_targets(self):
-        os.makedirs(os.path.join(self.tmp, "other"))
+        os.makedirs(native(self.tmp, "other"))
         cmd = "cd sub && touch x.go && cd ../other && touch x.go"
         self.assertEqual(
-            [os.path.join(self.sub, "x.go"), os.path.join(self.tmp, "other/x.go")],
+            [native(self.sub, "x.go"), native(self.tmp, "other/x.go")],
             targets(cmd, self.tmp),
         )
 
@@ -675,7 +685,7 @@ class CdAwareResolutionTest(unittest.TestCase):
         # (x.go inside the parens is lost to the trailing `)` on its token, as it
         # was before cd tracking existed — a separate, pre-existing gap.)
         cmd = "(cd sub && sed -i 's/a/b/' x.go) && sed -i 's/a/b/' y.go"
-        self.assertEqual([os.path.join(self.tmp, "y.go")], targets(cmd, self.tmp))
+        self.assertEqual([native(self.tmp, "y.go")], targets(cmd, self.tmp))
 
     def test_cd_inside_a_heredoc_body_is_data_not_shell(self):
         # Found by replaying 9,091 real Bash commands against this change. Plans
@@ -692,8 +702,8 @@ class CdAwareResolutionTest(unittest.TestCase):
             "sed -i 's/a/b/' after.go"
         )
         self.assertEqual(
-            [os.path.join(self.tmp, "docs/plan.md"),
-             os.path.join(self.tmp, "after.go")],
+            [native(self.tmp, "docs/plan.md"),
+             native(self.tmp, "after.go")],
             targets(cmd, self.tmp),
         )
         # A shell body is scanned as a script of its own: its cd moves its own
@@ -706,11 +716,11 @@ class CdAwareResolutionTest(unittest.TestCase):
             "sed -i 's/a/b/' after.go"
         )
         got = targets(ran, self.tmp)
-        self.assertIn(os.path.join(self.tmp, "svc-lib/manager/repo/rule.go"), got)
-        self.assertIn(os.path.join(self.tmp, "after.go"), got)
-        self.assertNotIn(os.path.join(self.tmp, "svc-lib/after.go"), got)
+        self.assertIn(native(self.tmp, "svc-lib/manager/repo/rule.go"), got)
+        self.assertIn(native(self.tmp, "after.go"), got)
+        self.assertNotIn(native(self.tmp, "svc-lib/after.go"), got)
         # Nor is the body's word guessed where the heredoc was opened.
-        self.assertNotIn(os.path.join(self.tmp, "manager/repo/rule.go"), got)
+        self.assertNotIn(native(self.tmp, "manager/repo/rule.go"), got)
 
     def test_a_real_cd_still_applies_to_the_heredoc_it_opens(self):
         # The body is data, but the shell that opened it is not: candidates in
@@ -723,14 +733,14 @@ class CdAwareResolutionTest(unittest.TestCase):
             "sed -i 's/a/b/' after.go"
         )
         self.assertEqual(
-            [os.path.join(self.sub, "gen.go"), os.path.join(self.sub, "after.go")],
+            [native(self.sub, "gen.go"), native(self.sub, "after.go")],
             targets(cmd, self.tmp),
         )
 
     def test_unterminated_heredoc_still_suppresses_body_cds(self):
         cmd = "python3 - > f.md <<'MD'\ncd svc-lib\nopen('manager/rule.go', 'w')"
         self.assertEqual(
-            [os.path.join(self.tmp, "f.md"), os.path.join(self.tmp, "manager/rule.go")],
+            [native(self.tmp, "f.md"), native(self.tmp, "manager/rule.go")],
             targets(cmd, self.tmp),
         )
 
@@ -738,29 +748,29 @@ class CdAwareResolutionTest(unittest.TestCase):
         # `W=/abs/path` then `cd "$W"` is how this workspace's commands are
         # actually written. Without expansion the cd is unknowable and every
         # relative target after it is dropped — a capture that used to work.
-        cmd = "T=%s\ncd \"$T\"\nsed -i 's/a/b/' x.go" % self.sub
-        self.assertEqual([os.path.join(self.sub, "x.go")], targets(cmd, self.tmp))
+        cmd = "T=%s\ncd \"$T\"\nsed -i 's/a/b/' x.go" % sh(self.sub)
+        self.assertEqual([native(self.sub, "x.go")], targets(cmd, self.tmp))
 
     def test_cd_through_a_variable_with_a_suffix(self):
-        cmd = "T=%s\ncd \"$T/deep\"\nsed -i 's/a/b/' x.go" % self.sub
+        cmd = "T=%s\ncd \"$T/deep\"\nsed -i 's/a/b/' x.go" % sh(self.sub)
         self.assertEqual(
-            [os.path.join(self.sub, "deep/x.go")], targets(cmd, self.tmp)
+            [native(self.sub, "deep/x.go")], targets(cmd, self.tmp)
         )
 
     def test_cd_through_a_braced_variable(self):
-        cmd = "T=%s\ncd ${T}\nsed -i 's/a/b/' x.go" % self.sub
-        self.assertEqual([os.path.join(self.sub, "x.go")], targets(cmd, self.tmp))
+        cmd = "T=%s\ncd ${T}\nsed -i 's/a/b/' x.go" % sh(self.sub)
+        self.assertEqual([native(self.sub, "x.go")], targets(cmd, self.tmp))
 
     def test_relative_variable_assignment_resolves_against_the_current_dir(self):
         cmd = "cd sub\nD=deep\ncd \"$D\"\nsed -i 's/a/b/' x.go"
         self.assertEqual(
-            [os.path.join(self.sub, "deep/x.go")], targets(cmd, self.tmp)
+            [native(self.sub, "deep/x.go")], targets(cmd, self.tmp)
         )
 
     def test_variable_defined_from_another_variable(self):
-        cmd = "T=%s\nW=$T/deep\ncd \"$W\"\nsed -i 's/a/b/' x.go" % self.sub
+        cmd = "T=%s\nW=$T/deep\ncd \"$W\"\nsed -i 's/a/b/' x.go" % sh(self.sub)
         self.assertEqual(
-            [os.path.join(self.sub, "deep/x.go")], targets(cmd, self.tmp)
+            [native(self.sub, "deep/x.go")], targets(cmd, self.tmp)
         )
 
     def test_undefined_or_uncomputable_variable_stays_unknowable(self):
@@ -775,7 +785,7 @@ class CdAwareResolutionTest(unittest.TestCase):
                "T=/somewhere/else\n"
                "MD\n"
                "cd \"$T\" && sed -i 's/a/b/' x.go")
-        self.assertEqual([os.path.join(self.tmp, "doc.md")], targets(cmd, self.tmp))
+        self.assertEqual([native(self.tmp, "doc.md")], targets(cmd, self.tmp))
 
     def test_cd_chain_past_path_max_becomes_unknowable(self):
         # Resolving each cd against an ever-longer path is quadratic, and this
@@ -789,7 +799,7 @@ class CdAwareResolutionTest(unittest.TestCase):
     def test_a_cd_chain_within_path_max_still_resolves(self):
         chain = "cd a && cd b && cd c"
         self.assertEqual(
-            [os.path.join(self.tmp, "a/b/c/x.go")],
+            [native(self.tmp, "a/b/c/x.go")],
             targets(chain + " && touch x.go", self.tmp),
         )
 
@@ -1062,9 +1072,9 @@ class EnvironmentFallbackTest(unittest.TestCase):
     def setUp(self):
         from unittest import mock
         self.tmp = os.path.realpath(tempfile.mkdtemp())
-        self.root = os.path.join(self.tmp, "root")
-        os.makedirs(os.path.join(self.root, "svc"))
-        roots = os.path.join(self.tmp, "workspace-roots.json")
+        self.root = native(self.tmp, "root")
+        os.makedirs(native(self.root, "svc"))
+        roots = native(self.tmp, "workspace-roots.json")
         with open(roots, "w") as f:
             json.dump([self.root], f)
         self.patches = [
@@ -1083,24 +1093,24 @@ class EnvironmentFallbackTest(unittest.TestCase):
         return targets(cmd, "/elsewhere")
 
     def test_exported_root_variable_resolves_a_cd(self):
-        self.assertEqual([os.path.join(self.root, "f.go")],
+        self.assertEqual([native(self.root, "f.go")],
                          self.got("cd $PROJ_V && sed -i 's/a/b/' f.go"))
 
     def test_braced_and_quoted_forms_resolve(self):
-        self.assertEqual([os.path.join(self.root, "svc/x.go")],
+        self.assertEqual([native(self.root, "svc/x.go")],
                          self.got("sed -i 's/a/b/' ${PROJ_V}/svc/x.go"))
-        self.assertEqual([os.path.join(self.root, "svc/y.go")],
+        self.assertEqual([native(self.root, "svc/y.go")],
                          self.got('echo x > "$PROJ_V"/svc/y.go'))
 
     def test_target_inside_a_root_need_not_exist_yet(self):
-        self.assertEqual([os.path.join(self.root, "new/dir/a.yaml")],
+        self.assertEqual([native(self.root, "new/dir/a.yaml")],
                          self.got("cat > $PROJ_V/new/dir/a.yaml <<EOF\nx\nEOF"))
 
     def test_assignment_in_the_command_wins(self):
-        other = os.path.join(self.tmp, "other")
+        other = native(self.tmp, "other")
         os.makedirs(other)
-        self.assertEqual([os.path.join(other, "f.go")],
-                         self.got("PROJ_V=%s; cd $PROJ_V && sed -i 's/a/b/' f.go" % other))
+        self.assertEqual([native(other, "f.go")],
+                         self.got("PROJ_V=%s; cd $PROJ_V && sed -i 's/a/b/' f.go" % sh(other)))
         # Even an unknowable one: it stays unknown, never the environment.
         self.assertEqual([], self.got("PROJ_V=$(pwd); cd $PROJ_V && sed -i 's/a/b/' f.go"))
 
@@ -1114,7 +1124,7 @@ class EnvironmentFallbackTest(unittest.TestCase):
 
     def test_missing_path_outside_every_root_stays_unknown(self):
         from unittest import mock
-        with mock.patch.dict(os.environ, {"PROJ_V": os.path.join(self.tmp, "gone")}):
+        with mock.patch.dict(os.environ, {"PROJ_V": native(self.tmp, "gone")}):
             self.assertEqual([], self.got("cd $PROJ_V && sed -i 's/a/b/' f.go"))
             self.assertEqual([], self.got("echo x > $PROJ_V/sub/a.go"))
 
@@ -1134,7 +1144,7 @@ class EnvironmentFallbackTest(unittest.TestCase):
                 self.assertEqual([], [p for p in self.got(prefix + "cd $PROJ_V && sed -i 's/a/b/' f.go")
                                       if p.startswith(self.root)])
         # Before the load, the fallback still applies.
-        self.assertIn(os.path.join(self.root, "f.go"),
+        self.assertIn(native(self.root, "f.go"),
                       self.got("cd $PROJ_V && sed -i 's/a/b/' f.go; source .env"))
 
     def test_speculative_words_never_use_the_environment(self):
@@ -1187,7 +1197,7 @@ class ImplicitOperationTest(unittest.TestCase):
 
     def test_mixed_command_still_captures_its_explicit_target(self):
         full = hook.scan_full("cd sub && git pull && sed -i 's/a/b/' f.go", "/w")
-        self.assertEqual([("f.go", "/w/sub")], full["candidates"])
+        self.assertEqual([("f.go", os.path.normpath("/w/sub"))], full["candidates"])
         self.assertEqual([("skip-implicit", "git pull")], full["notes"])
 
     def test_explicit_pathspec_forms_still_capture(self):
@@ -1203,8 +1213,8 @@ class ImplicitOperationTest(unittest.TestCase):
         tmp = os.path.realpath(tempfile.mkdtemp())
         try:
             for rel in ("src/app.ts", "internal/gen/models.go"):
-                os.makedirs(os.path.dirname(os.path.join(tmp, rel)), exist_ok=True)
-                open(os.path.join(tmp, rel), "w").close()
+                os.makedirs(os.path.dirname(native(tmp, rel)), exist_ok=True)
+                open(native(tmp, rel), "w").close()
             for cmd in [
                 "make gen OUT=internal/gen/models.go > /tmp/g.log 2>&1",
                 "buf generate internal/gen/models.go 2>&1 | tail -3 > /tmp/b.txt",
@@ -1244,8 +1254,8 @@ class ImplicitOperationTest(unittest.TestCase):
         tmp = os.path.realpath(tempfile.mkdtemp())
         try:
             for rel in ("src/app.ts", "internal/gen/models.go", "dir/x"):
-                os.makedirs(os.path.dirname(os.path.join(tmp, rel)), exist_ok=True)
-                open(os.path.join(tmp, rel), "w").close()
+                os.makedirs(os.path.dirname(native(tmp, rel)), exist_ok=True)
+                open(native(tmp, rel), "w").close()
             cases = [
                 ("(cd dir && git pull); sed -i s/a/b/ src/app.ts; git diff internal/gen/models.go",
                  "git pull", ["src/app.ts"]),
@@ -1282,7 +1292,7 @@ class ImplicitOperationTest(unittest.TestCase):
     def test_checkout_of_an_existing_file_is_a_restore(self):
         tmp = os.path.realpath(tempfile.mkdtemp())
         try:
-            open(os.path.join(tmp, "a.go"), "w").close()
+            open(native(tmp, "a.go"), "w").close()
             full = hook.scan_full("git checkout a.go", tmp)
             self.assertEqual([("a.go", tmp)], full["candidates"])
             self.assertEqual([], full["notes"])
@@ -1307,7 +1317,7 @@ class DeletionTest(unittest.TestCase):
     def setUp(self):
         self.tmp = os.path.realpath(tempfile.mkdtemp())
         for rel in ("a.go", "b.go", "src/x.go", "d/one.txt", "d/sub/two.txt", ".git/config"):
-            path = os.path.join(self.tmp, rel)
+            path = native(self.tmp, rel)
             os.makedirs(os.path.dirname(path), exist_ok=True)
             with open(path, "w") as f:
                 f.write(rel)
@@ -1326,7 +1336,7 @@ class DeletionTest(unittest.TestCase):
         self.assertEqual(["a.go", "b.go"], paths("rm a.go b.go", self.tmp))
 
     def test_dash_named_file_after_double_dash(self):
-        open(os.path.join(self.tmp, "-x"), "w").close()
+        open(native(self.tmp, "-x"), "w").close()
         self.assertEqual([("./-x", self.tmp)], self.full("rm -- -x")["candidates"])
 
     def test_missing_file_is_not_a_new_file(self):
@@ -1345,63 +1355,63 @@ class DeletionTest(unittest.TestCase):
         self.assertEqual([], self.full("rm -rf .git")["dirs"])
         files, overflow = hook._walk_files(self.tmp)
         self.assertFalse(overflow)
-        self.assertFalse([f for f in files if "/.git/" in f])
+        self.assertFalse([f for f in files if os.sep + ".git" + os.sep in f])
 
     def test_recursive_rm_hands_the_directory_to_the_walk(self):
         full = self.full("rm -rf d")
-        self.assertEqual([os.path.join(self.tmp, "d")], full["dirs"])
+        self.assertEqual([native(self.tmp, "d")], full["dirs"])
         self.assertEqual([], full["candidates"])
-        files, overflow = hook._walk_files(os.path.join(self.tmp, "d"))
+        files, overflow = hook._walk_files(native(self.tmp, "d"))
         self.assertFalse(overflow)
-        self.assertEqual([os.path.join(self.tmp, "d/one.txt"),
-                          os.path.join(self.tmp, "d/sub/two.txt")], files)
+        self.assertEqual([native(self.tmp, "d/one.txt"),
+                          native(self.tmp, "d/sub/two.txt")], files)
         # Without -r, rm cannot remove a directory: nothing to capture.
         self.assertEqual([], self.full("rm d")["dirs"])
 
     def test_walk_never_follows_a_symlink(self):
-        outside = os.path.join(self.tmp, "outside")
+        outside = native(self.tmp, "outside")
         os.makedirs(outside)
-        with open(os.path.join(outside, "secret.txt"), "w") as f:
+        with open(native(outside, "secret.txt"), "w") as f:
             f.write("x")
-        os.symlink(outside, os.path.join(self.tmp, "d", "link"))
-        os.symlink(os.path.join(outside, "secret.txt"), os.path.join(self.tmp, "d", "file-link"))
-        files, _ = hook._walk_files(os.path.join(self.tmp, "d"))
+        os.symlink(outside, native(self.tmp, "d", "link"))
+        os.symlink(native(outside, "secret.txt"), native(self.tmp, "d", "file-link"))
+        files, _ = hook._walk_files(native(self.tmp, "d"))
         self.assertFalse([f for f in files if "link" in f or "secret" in f], files)
         # A symlink operand: rm removes the link, not a file we could restore.
         self.assertEqual([], self.full("rm d/file-link")["candidates"])
         self.assertEqual([], self.full("rm -rf d/link")["dirs"])
 
     def test_walk_stops_at_the_cap(self):
-        big = os.path.join(self.tmp, "big")
+        big = native(self.tmp, "big")
         os.makedirs(big)
         for i in range(hook.RM_WALK_CAP + 1):
-            open(os.path.join(big, "f%d.txt" % i), "w").close()
+            open(native(big, "f%d.txt" % i), "w").close()
         _files, overflow = hook._walk_files(big)
         self.assertTrue(overflow)
-        os.remove(os.path.join(big, "f0.txt"))
+        os.remove(native(big, "f0.txt"))
         files, overflow = hook._walk_files(big)
         self.assertFalse(overflow)
         self.assertEqual(hook.RM_WALK_CAP, len(files))
 
     def test_entry_budget_is_shared_by_every_walk_of_a_command(self):
         for d in ("w1", "w2"):
-            os.makedirs(os.path.join(self.tmp, d))
+            os.makedirs(native(self.tmp, d))
             for i in range(30):
-                open(os.path.join(self.tmp, d, "f%d.txt" % i), "w").close()
+                open(native(self.tmp, d, "f%d.txt" % i), "w").close()
         budget = [40]
-        _f, overflow = hook._walk_files(os.path.join(self.tmp, "w1"), entries=budget)
+        _f, overflow = hook._walk_files(native(self.tmp, "w1"), entries=budget)
         self.assertFalse(overflow)
-        _f, overflow = hook._walk_files(os.path.join(self.tmp, "w2"), entries=budget)
+        _f, overflow = hook._walk_files(native(self.tmp, "w2"), entries=budget)
         self.assertTrue(overflow, "the second walk must stop on what the first left")
 
     def test_walk_of_a_large_tree_stays_off_the_hot_path(self):
         import time
-        big = os.path.join(self.tmp, "huge")
+        big = native(self.tmp, "huge")
         for i in range(40):
-            sub = os.path.join(big, "p%d" % i)
+            sub = native(big, "p%d" % i)
             os.makedirs(sub)
             for j in range(100):
-                open(os.path.join(sub, "f%d.go" % j), "w").close()
+                open(native(sub, "f%d.go" % j), "w").close()
         start = time.perf_counter()
         _files, overflow = hook._walk_files(big)
         elapsed = time.perf_counter() - start
@@ -1430,8 +1440,8 @@ class NamedWriteTest(unittest.TestCase):
 
     def setUp(self):
         self.tmp = os.path.realpath(tempfile.mkdtemp())
-        os.makedirs(os.path.join(self.tmp, "d"))
-        open(os.path.join(self.tmp, "exists.txt"), "w").close()
+        os.makedirs(native(self.tmp, "d"))
+        open(native(self.tmp, "exists.txt"), "w").close()
 
     def tearDown(self):
         shutil.rmtree(self.tmp, ignore_errors=True)
@@ -1497,7 +1507,7 @@ class NamedWriteTest(unittest.TestCase):
         self.assertEqual(["/abs/b.json"], self.names("curl --output-dir dl -o /abs/b.json https://x"))
 
     def test_copying_a_symlink_does_not_capture_the_destination(self):
-        os.symlink("exists.txt", os.path.join(self.tmp, "flink"))
+        os.symlink("exists.txt", native(self.tmp, "flink"))
         for cmd in ["cp -a flink dest.txt", "cp -P flink dest.txt", "cp -R flink dest.txt", "mv flink dest.txt"]:
             with self.subTest(cmd=cmd):
                 full = self.full(cmd)
@@ -1521,9 +1531,9 @@ class ManifestTest(unittest.TestCase):
     def setUp(self):
         self.tmp = os.path.realpath(tempfile.mkdtemp())
         for f in self.ALL:
-            open(os.path.join(self.tmp, f), "w").close()
-        os.makedirs(os.path.join(self.tmp, "web"))
-        open(os.path.join(self.tmp, "web", "package.json"), "w").close()
+            open(native(self.tmp, f), "w").close()
+        os.makedirs(native(self.tmp, "web"))
+        open(native(self.tmp, "web", "package.json"), "w").close()
 
     def tearDown(self):
         shutil.rmtree(self.tmp, ignore_errors=True)
@@ -1559,8 +1569,8 @@ class ManifestTest(unittest.TestCase):
                 self.assertEqual([], self.names(cmd))
 
     def test_only_existing_files(self):
-        os.remove(os.path.join(self.tmp, "go.sum"))
-        os.remove(os.path.join(self.tmp, "bun.lock"))
+        os.remove(native(self.tmp, "go.sum"))
+        os.remove(native(self.tmp, "bun.lock"))
         self.assertEqual(["go.mod"], self.names("go mod tidy"))
         self.assertEqual(["package.json"], self.names("bun install"))
 
@@ -1568,28 +1578,28 @@ class ManifestTest(unittest.TestCase):
         for cmd in ["npm --prefix web install", "npm install --prefix web", "npm -C web i",
                     "yarn --cwd web add zod", "pnpm --dir=web add zod", "cd web && npm install"]:
             with self.subTest(cmd=cmd):
-                self.assertEqual([os.path.join("web", "package.json")], self.names(cmd))
+                self.assertEqual([native("web", "package.json")], self.names(cmd))
         self.assertEqual(["Cargo.toml", "Cargo.lock"],
                          self.names("cargo add serde --manifest-path Cargo.toml"))
 
     def test_walks_up_to_the_nearest_manifest_within_the_root(self):
         from unittest import mock
-        os.makedirs(os.path.join(self.tmp, "web", "src", "deep"))
-        roots = os.path.join(self.tmp, "roots.json")
+        os.makedirs(native(self.tmp, "web", "src", "deep"))
+        roots = native(self.tmp, "roots.json")
         with open(roots, "w") as f:
             json.dump([self.tmp], f)
         with mock.patch.object(hook, "WORKSPACE_ROOTS_FILE", roots):
-            self.assertEqual([os.path.join("web", "package.json")],
+            self.assertEqual([native("web", "package.json")],
                              self.names("cd web/src/deep && npm install"))
         # Outside every root nothing is walked: only the directory itself.
-        with mock.patch.object(hook, "WORKSPACE_ROOTS_FILE", os.path.join(self.tmp, "none.json")):
+        with mock.patch.object(hook, "WORKSPACE_ROOTS_FILE", native(self.tmp, "none.json")):
             self.assertEqual([], self.names("cd web/src/deep && npm install"))
 
     def test_flag_values_and_workspaces(self):
         self.assertEqual(["package.json", "package-lock.json"], self.names("npm --loglevel warn install"))
-        self.assertEqual([os.path.join("web", "package.json"), "package-lock.json"],
+        self.assertEqual([native("web", "package.json"), "package-lock.json"],
                          self.names("npm i -D -w web left-pad"))
-        self.assertEqual([os.path.join("web", "package.json"), "package-lock.json"],
+        self.assertEqual([native("web", "package.json"), "package-lock.json"],
                          self.names("npm install --workspace=web x"))
 
     def test_manifest_commands_do_not_switch_on_speculation(self):
@@ -1638,15 +1648,15 @@ class ShellCaptureEndToEndTest(unittest.TestCase):
 
     def setUp(self):
         self.home = tempfile.mkdtemp()
-        self.cg = os.path.join(self.home, ".claudegate")
-        os.makedirs(os.path.join(self.cg, "sessions"))
-        self.root = os.path.join(self.home, "project")
-        os.makedirs(os.path.join(self.root, "manager", "biz"))
-        with open(os.path.join(self.cg, "workspace-roots.json"), "w") as f:
+        self.cg = native(self.home, ".claudegate")
+        os.makedirs(native(self.cg, "sessions"))
+        self.root = native(self.home, "project")
+        os.makedirs(native(self.root, "manager", "biz"))
+        with open(native(self.cg, "workspace-roots.json"), "w") as f:
             json.dump([self.root], f)
         self.session_file = session_file_for(self.cg, self.root)
-        self.logfile = os.path.join(self.cg, "hook.log")
-        with open(os.path.join(self.cg, "hooklog.enabled"), "w"):
+        self.logfile = native(self.cg, "hook.log")
+        with open(native(self.cg, "hooklog.enabled"), "w"):
             pass
 
     def tearDown(self):
@@ -1673,7 +1683,7 @@ class ShellCaptureEndToEndTest(unittest.TestCase):
             return json.load(f)
 
     def seed(self, rel, content):
-        p = os.path.join(self.root, rel)
+        p = native(self.root, rel)
         os.makedirs(os.path.dirname(p), exist_ok=True)
         with open(p, "w") as f:
             f.write(content)
@@ -1698,7 +1708,7 @@ class ShellCaptureEndToEndTest(unittest.TestCase):
 
     def test_cat_heredoc_captures_new_file(self):
         self.run_bash("cat > generated.txt <<EOF\nhello\nEOF")
-        target = os.path.join(self.root, "generated.txt")
+        target = native(self.root, "generated.txt")
         files = self.session()["files"]
         self.assertIn(target, files)
         self.assertIsNone(files[target]["originalContent"], "new file baseline is null")
@@ -1720,17 +1730,28 @@ class ShellCaptureEndToEndTest(unittest.TestCase):
         self.assertFalse(os.path.exists(self.session_file), "no session created")
         self.assertFalse(os.path.exists(self.logfile), "no log spam")
 
+    @unittest.skipUnless(os.name == "nt", "Windows path spellings")
+    def test_every_windows_spelling_is_one_entry(self):
+        # The session is keyed by VS Code's spelling, whichever one a command used.
+        target = self.seed("app.go", "v0")
+        for spelled in ('"%s"' % target, sh(target), "app.go"):
+            with self.subTest(spelled=spelled):
+                if os.path.exists(self.session_file):
+                    os.remove(self.session_file)
+                self.run_bash("sed -i 's/a/b/' " + spelled)
+                self.assertEqual([target], list(self.session()["files"]))
+
     def test_paths_outside_workspace_are_skipped(self):
-        outside = os.path.join(self.home, "elsewhere")
+        outside = native(self.home, "elsewhere")
         os.makedirs(outside)
-        with open(os.path.join(outside, "x.txt"), "w") as f:
+        with open(native(outside, "x.txt"), "w") as f:
             f.write("v")
-        self.run_bash(f"sed -i 's/a/b/' {os.path.join(outside, 'x.txt')}")
+        self.run_bash(f"sed -i 's/a/b/' {sh(native(outside, 'x.txt'))}")
         self.assertFalse(os.path.exists(self.session_file))
         self.assertIn("skip-no-root", self.log())
 
     def test_binary_target_is_not_captured(self):
-        p = os.path.join(self.root, "img.bin")
+        p = native(self.root, "img.bin")
         with open(p, "wb") as f:
             f.write(bytes([0x89, 0xFF, 0xFE, 0x00]))
         self.run_bash("cp img.bin copy.bin")
@@ -1769,12 +1790,12 @@ class ShellCaptureEndToEndTest(unittest.TestCase):
             "import pathlib\n"
             "p = pathlib.Path('manager/biz/rule.go')\n"
             "p.write_text(p.read_text().replace('30', '90'))\n"
-            "PY" % os.path.join(self.root, "sub")
+            "PY" % sh(native(self.root, "sub"))
         )
         files = self.session()["files"]
         self.assertIn(target, files)
         self.assertEqual("package biz\n", files[target]["originalContent"])
-        self.assertNotIn(os.path.join(self.root, "manager/biz/rule.go"), files)
+        self.assertNotIn(native(self.root, "manager/biz/rule.go"), files)
 
     def test_unknowable_cd_captures_nothing_rather_than_a_phantom(self):
         self.run_bash('cd "$REPO" && sed -i \'s/a/b/\' app.go')
@@ -1805,7 +1826,7 @@ class ShellCaptureEndToEndTest(unittest.TestCase):
     def test_recursive_rm_captures_each_file_and_honours_excludes(self):
         a = self.seed("gen/a.go", "a\n")
         b = self.seed("gen/sub/b.go", "b\n")
-        with open(os.path.join(self.cg, "excludes.json"), "w") as f:
+        with open(native(self.cg, "excludes.json"), "w") as f:
             json.dump({self.root: ["gen/sub"]}, f)
         self.run_bash("rm -rf gen")
         files = self.session()["files"]
@@ -1816,7 +1837,7 @@ class ShellCaptureEndToEndTest(unittest.TestCase):
         for i in range(hook.RM_WALK_CAP + 1):
             self.seed("many/f%d.txt" % i, "x")
         self.run_bash("rm -rf many")
-        self.assertIn("skip-too-many %s >%d" % (os.path.join(self.root, "many"), hook.RM_WALK_CAP),
+        self.assertIn("skip-too-many %s >%d" % (native(self.root, "many"), hook.RM_WALK_CAP),
                       self.log())
         self.assertFalse(os.path.exists(self.session_file))
 
@@ -1838,7 +1859,7 @@ class ShellCaptureEndToEndTest(unittest.TestCase):
         # t0 fits (30), t1 does not (30 > 50 - 30): nothing from it.
         files = self.session()["files"]
         self.assertEqual(30, len(files))
-        self.assertTrue(all("/t0/" in f for f in files))
+        self.assertTrue(all(os.sep + "t0" + os.sep in f for f in files))
         self.assertEqual(1, self.log().count("skip-too-many"))
 
     def test_several_overflowing_dirs_are_one_line(self):
@@ -1848,19 +1869,19 @@ class ShellCaptureEndToEndTest(unittest.TestCase):
         self.run_bash("rm -rf o0 o1 o2")
         lines = [l for l in self.log().splitlines() if "skip-too-many" in l]
         self.assertEqual(1, len(lines), lines)
-        self.assertTrue(lines[0].endswith("%s..%s (3 dirs)" % (os.path.join(self.root, "o0"),
-                                                              os.path.join(self.root, "o2"))), lines[0])
+        self.assertTrue(lines[0].endswith("%s..%s (3 dirs)" % (native(self.root, "o0"),
+                                                              native(self.root, "o2"))), lines[0])
 
     def test_walk_outside_every_root_or_excluded_is_skipped(self):
-        outside = os.path.join(self.home, "outside")
+        outside = native(self.home, "outside")
         os.makedirs(outside)
-        open(os.path.join(outside, "a.go"), "w").close()
+        open(native(outside, "a.go"), "w").close()
         self.seed("gen/a.go", "x\n")
-        with open(os.path.join(self.cg, "excludes.json"), "w") as f:
+        with open(native(self.cg, "excludes.json"), "w") as f:
             json.dump({self.root: ["gen"]}, f)
-        self.run_bash("rm -rf %s gen" % outside)
+        self.run_bash("rm -rf %s gen" % sh(outside))
         self.assertIn("skip-no-root %s" % outside, self.log())
-        self.assertIn("skip-excluded %s" % os.path.join(self.root, "gen"), self.log())
+        self.assertIn("skip-excluded %s" % native(self.root, "gen"), self.log())
         self.assertFalse(os.path.exists(self.session_file))
 
     def test_large_file_is_not_captured(self):

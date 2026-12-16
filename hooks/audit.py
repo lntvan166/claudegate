@@ -177,7 +177,9 @@ def excluded_by(file_path: str, root: str, patterns: list) -> bool:
     abs_path = file_path.replace("\\", "/")
     root_s = root.replace("\\", "/").rstrip("/")
     candidates = [abs_path]
-    if root_s and abs_path.startswith(root_s + "/"):
+    # normcase: on Windows `root` arrives lower-cased and the path as spelled, so
+    # a plain prefix test never matched and no folder exclude applied.
+    if root_s and os.path.normcase(abs_path[:len(root_s) + 1]) == os.path.normcase(root_s + "/"):
         rel = abs_path[len(root_s) + 1:]
         parts = [p for p in rel.split("/") if p]
         candidates.append(rel)
@@ -203,6 +205,15 @@ def load_excludes() -> dict:
 
 
 # ── scan ─────────────────────────────────────────────────────────────────────
+
+def _entry_dev(entry) -> int:
+    """The filesystem a directory entry is on. Windows leaves `st_dev` 0 in
+    `DirEntry.stat()`, which made every subdirectory look like a mount point
+    and so kept the walk in its top directory."""
+    if os.name == "nt":
+        return os.lstat(entry.path).st_dev
+    return entry.stat(follow_symlinks=False).st_dev
+
 
 def scan_changed(roots, since_ms: int, budget_ms: float = SCAN_BUDGET_MS,
                  all_roots=None, excludes=None, deadline=None, skip_paths=None):
@@ -264,7 +275,7 @@ def scan_changed(roots, since_ms: int, budget_ms: float = SCAN_BUDGET_MS,
                                 sub_root, sub_pats = np, excludes.get(np)
                             elif sub_pats and excluded_by(p, ex_root, sub_pats):
                                 continue
-                            if entry.stat(follow_symlinks=False).st_dev != dev:
+                            if _entry_dev(entry) != dev:
                                 continue
                             stack.append((p, sub_root, sub_pats))
                         elif entry.is_file(follow_symlinks=False):
