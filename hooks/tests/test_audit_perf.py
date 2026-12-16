@@ -2,7 +2,7 @@
 
 The fixture mirrors the largest real root it has to walk: about 1,500 files
 spread over 70 nested directories. Set CLAUDEGATE_PERF=0 to skip on a slow or
-loaded runner; CI keeps it on.
+loaded runner; CI keeps it on, with looser limits (timing.py).
 """
 import hashlib
 import json
@@ -18,6 +18,8 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 AUDIT = os.path.join(HERE, "..", "audit.py")
 sys.path.insert(0, os.path.dirname(AUDIT))
 import audit  # noqa: E402
+sys.path.insert(0, HERE)
+from timing import limit  # noqa: E402
 
 SKIP = os.environ.get("CLAUDEGATE_PERF") == "0"
 
@@ -68,10 +70,10 @@ class AuditPerfTest(unittest.TestCase):
         changed, truncated = audit.scan_changed([self.root], since)
         print("\n  warm scan_changed, 1500 files: %.1f ms" % ms, file=sys.stderr)
         self.assertEqual((changed, truncated), ([], False))
-        self.assertLess(ms, 30)
+        self.assertLess(ms, limit(30))
 
     def test_process_under_60ms(self):
-        env = dict(os.environ, HOME=self.home)
+        env = dict(os.environ, HOME=self.home, USERPROFILE=self.home)
         payload = {"tool_name": "Bash", "tool_use_id": "p1", "hook_event_name": "PostToolUse",
                    "session_id": "s", "cwd": self.root, "tool_input": {"command": "true"}}
         rec = os.path.join(self.cg, "audit", "inflight", "p1.json")
@@ -88,12 +90,12 @@ class AuditPerfTest(unittest.TestCase):
         once()
         ms = best_of(5, once)
         print("\n  audit.py process, 1500 files: %.1f ms" % ms, file=sys.stderr)
-        self.assertLess(ms, 60)
+        self.assertLess(ms, limit(60))
 
     def test_process_with_7mb_session_under_35ms(self):
         """One uncaptured change and a 7 MB session for its root: the session
         is searched as bytes and never parsed, since the path is not in it."""
-        env = dict(os.environ, HOME=self.home)
+        env = dict(os.environ, HOME=self.home, USERPROFILE=self.home)
         root_hash = hashlib.md5(os.path.normcase(os.path.abspath(self.root)).encode()).hexdigest()
         session = os.path.join(self.cg, "sessions", root_hash + ".json")
         files = {}
@@ -127,8 +129,8 @@ class AuditPerfTest(unittest.TestCase):
             with open(log) as f:
                 last = json.loads(f.readlines()[-1])
             print("\n  audit.py process, 7 MB session + 1 change: %.1f ms" % ms, file=sys.stderr)
-            self.assertEqual(last["missed"], [target])
-            self.assertLess(ms, 35)
+            self.assertEqual(last["missed"], [os.path.normcase(target)])
+            self.assertLess(ms, limit(35))
         finally:
             os.remove(session)
             old = time.time() - 3600

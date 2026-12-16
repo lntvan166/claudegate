@@ -48,7 +48,7 @@ class WorktreeRoutingTest(unittest.TestCase):
             "cwd": self.root,
             "tool_input": {"file_path": file_path},
         })
-        env = dict(os.environ, HOME=self.home)
+        env = dict(os.environ, HOME=self.home, USERPROFILE=self.home)
         subprocess.run([sys.executable, HOOK], input=payload, text=True, env=env, check=True)
 
     def test_worktree_file_routes_to_worktree_session(self):

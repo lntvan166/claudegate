@@ -65,7 +65,7 @@ class HookSkipsExcludedTest(unittest.TestCase):
     def run_hook(self, tool_input, tool_name="Write"):
         payload = json.dumps({"tool_name": tool_name, "cwd": self.root, "tool_input": tool_input})
         subprocess.run([sys.executable, HOOK], input=payload, text=True,
-                       env=dict(os.environ, HOME=self.home), check=True)
+                       env=dict(os.environ, HOME=self.home, USERPROFILE=self.home), check=True)
 
     def pending(self):
         if not os.path.exists(self.session_file):

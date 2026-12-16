@@ -7,6 +7,7 @@ import sys
 import tempfile
 import time
 import unittest
+from unittest import mock
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 AUDIT = os.path.join(HERE, "..", "audit.py")
@@ -21,8 +22,10 @@ def md5(p):
 class AuditTestBase(unittest.TestCase):
     def setUp(self):
         self.home = tempfile.mkdtemp()
-        self._old_home = os.environ.get("HOME")
-        os.environ["HOME"] = self.home
+        # expanduser reads USERPROFILE on Windows, HOME elsewhere.
+        env = mock.patch.dict(os.environ, {"HOME": self.home, "USERPROFILE": self.home})
+        env.start()
+        self.addCleanup(env.stop)
         self.cg = os.path.join(self.home, ".claudegate")
         os.makedirs(os.path.join(self.cg, "sessions"))
         self.inflight = os.path.join(self.cg, "audit", "inflight")
@@ -36,10 +39,6 @@ class AuditTestBase(unittest.TestCase):
         self.old = (self.start - 60000) / 1000.0
 
     def tearDown(self):
-        if self._old_home is None:
-            os.environ.pop("HOME", None)
-        else:
-            os.environ["HOME"] = self._old_home
         shutil.rmtree(self.home, ignore_errors=True)
 
     def write_roots(self):
@@ -53,7 +52,7 @@ class AuditTestBase(unittest.TestCase):
             f.write(body)
         t = (self.start + 100) / 1000.0 if changed else self.old
         os.utime(p, (t, t))
-        return p
+        return os.path.normcase(p)     # as the scan spells it on Windows
 
     def record(self, tid="t1", captured=(), implicit=False, background=False, started=None,
                already=(), cwd=None):
@@ -406,6 +405,7 @@ class AuditClassifyTest(AuditTestBase):
         audit.run(self.payload())
         self.assertEqual(self.one()["missed"], [a])
 
+    @unittest.skipIf(os.name == "nt", "POSIX modes")
     def test_audit_files_private(self):
         self.put("a.go", changed=True)
         self.record()
@@ -478,6 +478,20 @@ class AuditScanTest(AuditTestBase):
         t = self.put("dotclaude/todo.json", changed=True)
         changed, _ = audit.scan_changed([self.root], self.start - 1000)
         self.assertNotIn(t, changed)
+
+    def test_claude_dir_symlink_target_is_skipped_under_a_symlinked_parent(self):
+        # The root is registered as spelled (/var/… on macOS) while realpath
+        # yields another spelling (/private/var/…).
+        real = os.path.join(self.root, "dotclaude")
+        os.makedirs(real)
+        os.symlink(real, os.path.join(self.home, ".claude"))
+        self.put("dotclaude/todo.json", changed=True)
+        self.put("a.go", changed=True)
+        with tempfile.TemporaryDirectory() as d:
+            link = os.path.join(d, "home")
+            os.symlink(self.home, link)
+            changed, _ = audit.scan_changed([os.path.join(link, "project")], self.start - 1000)
+        self.assertEqual([os.path.normcase(os.path.join(link, "project", "a.go"))], changed)
 
     def test_git_timeout_capped_by_run_budget(self):
         # The run budget (300 ms) bounds walk + git; each check-ignore call
@@ -590,7 +604,7 @@ class AuditScanTest(AuditTestBase):
 class AuditProcessTest(AuditTestBase):
     def run_audit(self, stdin):
         return subprocess.run([sys.executable, AUDIT], input=stdin, text=True,
-                              capture_output=True, env=dict(os.environ, HOME=self.home))
+                              capture_output=True, env=dict(os.environ, HOME=self.home, USERPROFILE=self.home))
 
     def assert_silent(self, r):
         self.assertEqual((r.returncode, r.stdout, r.stderr), (0, "", ""))
@@ -629,8 +643,9 @@ class AuditProcessTest(AuditTestBase):
             f.write("#!/bin/sh\n" + body + "\n")
         os.chmod(g, 0o755)
         os.makedirs(os.path.join(self.root, ".git"), exist_ok=True)
-        return dict(os.environ, HOME=self.home, PATH=bindir + os.pathsep + os.environ["PATH"])
+        return dict(os.environ, HOME=self.home, USERPROFILE=self.home, PATH=bindir + os.pathsep + os.environ["PATH"])
 
+    @unittest.skipIf(os.name == "nt", "the fake git is a shell script")
     def test_slow_git_bounded_by_run_deadline(self):
         env = self.fake_git("exec sleep 2")
         a = self.put("a.go", changed=True)

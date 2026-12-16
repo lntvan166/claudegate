@@ -177,7 +177,9 @@ def excluded_by(file_path: str, root: str, patterns: list) -> bool:
     abs_path = file_path.replace("\\", "/")
     root_s = root.replace("\\", "/").rstrip("/")
     candidates = [abs_path]
-    if root_s and abs_path.startswith(root_s + "/"):
+    # normcase: on Windows `root` arrives lower-cased and the path as spelled, so
+    # a plain prefix test never matched and no folder exclude applied.
+    if root_s and os.path.normcase(abs_path[:len(root_s) + 1]) == os.path.normcase(root_s + "/"):
         rel = abs_path[len(root_s) + 1:]
         parts = [p for p in rel.split("/") if p]
         candidates.append(rel)
@@ -204,6 +206,15 @@ def load_excludes() -> dict:
 
 # ── scan ─────────────────────────────────────────────────────────────────────
 
+def _entry_dev(entry) -> int:
+    """The filesystem a directory entry is on. Windows leaves `st_dev` 0 in
+    `DirEntry.stat()`, which made every subdirectory look like a mount point
+    and so kept the walk in its top directory."""
+    if os.name == "nt":
+        return os.lstat(entry.path).st_dev
+    return entry.stat(follow_symlinks=False).st_dev
+
+
 def scan_changed(roots, since_ms: int, budget_ms: float = SCAN_BUDGET_MS,
                  all_roots=None, excludes=None, deadline=None, skip_paths=None):
     """Regular files under `roots` whose mtime >= since_ms, and whether the
@@ -226,7 +237,14 @@ def scan_changed(roots, since_ms: int, budget_ms: float = SCAN_BUDGET_MS,
     changed: list = []
     seen = 0
     for top in tops:
-        if top in skip:
+        # A resolved skip path never equals an entry below a root spelled through
+        # a symlink (macOS: /var/… is /private/var/…), so respell those inside
+        # this root the way the walk will spell them.
+        real_top = _norm(os.path.realpath(top))
+        top_skip = skip if real_top == top else skip | {
+            _norm(os.path.join(top, os.path.relpath(p, real_top)))
+            for p in skip if _inside(p, real_top)}
+        if top in top_skip:
             continue
         try:
             dev = os.stat(top).st_dev
@@ -250,14 +268,14 @@ def scan_changed(roots, since_ms: int, budget_ms: float = SCAN_BUDGET_MS,
                                 continue
                             p = entry.path
                             np = os.path.normcase(p)
-                            if np in skip:
+                            if np in top_skip:
                                 continue
                             sub_root, sub_pats = ex_root, pats
                             if np in registered:
                                 sub_root, sub_pats = np, excludes.get(np)
                             elif sub_pats and excluded_by(p, ex_root, sub_pats):
                                 continue
-                            if entry.stat(follow_symlinks=False).st_dev != dev:
+                            if _entry_dev(entry) != dev:
                                 continue
                             stack.append((p, sub_root, sub_pats))
                         elif entry.is_file(follow_symlinks=False):

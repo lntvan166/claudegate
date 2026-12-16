@@ -42,7 +42,7 @@ class HookBaselineTest(unittest.TestCase):
         if session_id is not None:
             payload_obj["session_id"] = session_id
         payload = json.dumps(payload_obj)
-        env = dict(os.environ, HOME=self.home)
+        env = dict(os.environ, HOME=self.home, USERPROFILE=self.home)
         subprocess.run(
             [sys.executable, HOOK],
             input=payload, text=True, env=env, check=True,
