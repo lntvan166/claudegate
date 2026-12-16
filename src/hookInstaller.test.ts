@@ -19,6 +19,7 @@ import {
   AUDIT_EVENTS,
   AUDIT_COMMAND_SHAPE,
   HookInstaller,
+  windowsLauncher,
   defaultPythonCommand,
 } from "./hookInstaller";
 
@@ -1027,6 +1028,13 @@ async function testHookSyncInstallsAudit(): Promise<void> {
   console.log("ok - audit.py and its wrapper are synced next to hook.py by hash");
 }
 
+// The command the installer registers on this platform.
+function registeredCommand(home: string, name: "hook" | "audit"): string {
+  return process.platform === "win32"
+    ? windowsLauncher("python", `${name}.py`)
+    : path.join(home, ".claudegate", `${name}.sh`);
+}
+
 // The silent activation repair adds the audit entries to an install that
 // predates them, touching nothing else, and is a no-op on the next activation.
 function testAutomaticWriteAddsAuditEntries(): void {
@@ -1035,7 +1043,7 @@ function testAutomaticWriteAddsAuditEntries(): void {
     path.join(home, ".claudegate", process.platform === "win32" ? `${name}.bat` : `${name}.sh`);
   const foreignPost = { matcher: "^Write$", hooks: [{ type: "command", command: "/other/post.sh" }] };
   const oldInstall = JSON.parse(USER_CONFIG);
-  oldInstall.hooks.PreToolUse.push({ matcher: PRE_TOOL_MATCHER, hooks: [{ type: "command", command: wrapper("hook") }] });
+  oldInstall.hooks.PreToolUse.push({ matcher: PRE_TOOL_MATCHER, hooks: [{ type: "command", command: registeredCommand(home, "hook") }] });
   oldInstall.hooks.PostToolUse = [foreignPost];
   fs.writeFileSync(settingsPath, JSON.stringify(oldInstall, null, 2), "utf-8");
   fs.mkdirSync(path.join(home, ".claudegate"), { recursive: true });
@@ -1043,7 +1051,7 @@ function testAutomaticWriteAddsAuditEntries(): void {
 
   assert.equal(new HookInstaller(NO_CONTEXT, NO_LOG).syncSettingsIfNeeded(), true, "missing audit entries self-heal");
   const after = JSON.parse(fs.readFileSync(settingsPath, "utf-8"));
-  const audit = { matcher: POST_TOOL_MATCHER, hooks: [{ type: "command", command: wrapper("audit") }] };
+  const audit = { matcher: POST_TOOL_MATCHER, hooks: [{ type: "command", command: registeredCommand(home, "audit") }] };
   assert.deepEqual(after.hooks.PreToolUse, oldInstall.hooks.PreToolUse, "PreToolUse untouched");
   assert.deepEqual(after.hooks.PostToolUse, [foreignPost, audit], "foreign PostToolUse kept, ours appended");
   assert.deepEqual(after.hooks.PostToolUseFailure, [audit]);
@@ -1076,7 +1084,7 @@ async function testMissingAuditWrapperHeals(): Promise<void> {
   const hookWrapper = path.join(cg, win ? "hook.bat" : "hook.sh");
   const auditWrapper = path.join(cg, win ? "audit.bat" : "audit.sh");
   fs.writeFileSync(hookWrapper, "#!/usr/bin/env bash\n", "utf-8");
-  const preOnly = computeSettingsPatch("", hookWrapper).content;
+  const preOnly = computeSettingsPatch("", registeredCommand(home, "hook")).content;
   fs.writeFileSync(settingsPath, preOnly, "utf-8");
   const context = {
     extensionPath: extPath,
@@ -1095,8 +1103,8 @@ async function testMissingAuditWrapperHeals(): Promise<void> {
 
   assert.equal(new HookInstaller(context, NO_LOG).syncSettingsIfNeeded(), true, "now the audit entries register");
   const after = JSON.parse(fs.readFileSync(settingsPath, "utf-8"));
-  assert.equal(after.hooks.PostToolUse[0].hooks[0].command, auditWrapper);
-  assert.equal(after.hooks.PostToolUseFailure[0].hooks[0].command, auditWrapper);
+  assert.equal(after.hooks.PostToolUse[0].hooks[0].command, registeredCommand(home, "audit"));
+  assert.equal(after.hooks.PostToolUseFailure[0].hooks[0].command, registeredCommand(home, "audit"));
 
   fs.rmSync(home, { recursive: true, force: true });
   fs.rmSync(extPath, { recursive: true, force: true });

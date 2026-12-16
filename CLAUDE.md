@@ -688,6 +688,20 @@ changes and which re-execs `hook.py` **fresh on every tool call**:
 python3 "$HOME/.claudegate/hook.py"
 ```
 
+**On Windows the registered command is not the wrapper path** but a launcher,
+`windowsLauncher()` in `src/hookInstaller.ts`: `python -I -X utf8 -c "…run_path(~/.claudegate/hook.py)"`.
+Claude Code runs hooks in Git Bash there (PowerShell when Git Bash is absent), and
+bash eats the backslashes of `C:\Users\…\hook.bat`: exit 127 on every edit, nothing
+captured, no visible error (issue #2, every release up to 1.18.0). Do not go back to a path: an
+unquoted one breaks on spaces, and PowerShell prints a quoted one instead of
+running it. Nor to plain `python "<path>"`: with the file missing it exits 2, which
+from `PreToolUse` **blocks the edit**. `src/hookCommand.test.ts` runs the command
+through every hook shell of the platform, and **Verify Setup** runs the *registered*
+command in that shell (it used to run `hook.py` directly, so it stayed green
+throughout).
+The `.bat` wrappers are still written, for registrations not migrated yet; the
+silent activation repair migrates them.
+
 | Change | Effect on a **running** Claude session |
 |---|---|
 | `hooks/hook.py` content | Picked up on the session's next tool call. No restart. |

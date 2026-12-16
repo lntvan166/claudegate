@@ -44,9 +44,77 @@ type HookGroup = { matcher?: string; hooks?: Array<{ type?: string; command?: un
  * How an audit-event hook command is recognised as ours: it ends in
  * `.claudegate/audit.sh` or `.claudegate\audit.bat`. Stricter than PreToolUse's
  * "mentions claudegate" rule, so a foreign `/x/claudegate/lint.sh` PostToolUse
- * hook is never rewritten.
+ * hook is never rewritten. The second alternative is the Windows launcher
+ * (`windowsLauncher`), which names the file without a joined path.
  */
-export const AUDIT_COMMAND_SHAPE = /[\\/]\.claudegate[\\/]audit\.(sh|bat)$/;
+export const AUDIT_COMMAND_SHAPE = /[\\/]\.claudegate[\\/]audit\.(sh|bat)$|'\.claudegate','audit\.py'\)/;
+
+/**
+ * The command registered on Windows. Claude Code hands it to Git Bash, or to
+ * PowerShell when Git Bash is absent, so it must mean the same in both — and a
+ * wrapper path cannot: bash eats the backslashes of `C:\Users\…\hook.bat` (exit
+ * 127, nothing captured: issue #2), a path with a space needs quotes, and
+ * PowerShell prints a quoted path instead of running it.
+ *
+ * Load-bearing details:
+ * - It contains no slash, `$` or inner double quote, so neither shell (nor
+ *   MSYS argument path conversion) rewrites any of it.
+ * - A missing script exits 0. `python missing.py` exits 2, which from
+ *   PreToolUse BLOCKS the edit: deleting ~/.claudegate would stop Claude.
+ * - `-I` keeps the project directory off sys.path (`-c` puts the cwd first, so
+ *   a project's own `json.py` would be imported).
+ * - `-X utf8` decodes the UTF-8 payload as such; the Windows default is the
+ *   ANSI code page, which mangles a non-ASCII file path.
+ */
+export function windowsLauncher(pythonCmd: string, script: "hook.py" | "audit.py"): string {
+  return (
+    `${pythonCmd} -I -X utf8 -c "import os,runpy;` +
+    `p=os.path.join(os.path.expanduser('~'),'.claudegate','${script}');` +
+    `os.path.isfile(p) and runpy.run_path(p,run_name='__main__')"`
+  );
+}
+
+/** Git Bash as Claude Code looks for it: the override variable, then next to
+ *  `git` on PATH, then the default install folder. Null when there is none. */
+export function findGitBash(): string | null {
+  const candidates: string[] = [];
+  if (process.env.CLAUDE_CODE_GIT_BASH_PATH) candidates.push(process.env.CLAUDE_CODE_GIT_BASH_PATH);
+  try {
+    const out = child_process.execSync("where git", { stdio: ["ignore", "pipe", "ignore"], encoding: "utf-8" });
+    for (const line of out.split(/\r?\n/).filter(Boolean)) {
+      // <Git>\cmd\git.exe or <Git>\mingw64\bin\git.exe
+      candidates.push(path.join(path.dirname(line), "..", "bin", "bash.exe"));
+      candidates.push(path.join(path.dirname(line), "..", "..", "bin", "bash.exe"));
+    }
+  } catch { /* git is not on PATH */ }
+  for (const base of [process.env.ProgramFiles, process.env["ProgramFiles(x86)"]]) {
+    if (base) candidates.push(path.join(base, "Git", "bin", "bash.exe"));
+  }
+  return candidates.find((c) => fs.existsSync(c)) ?? null;
+}
+
+/** The shell Claude Code runs a hook command in, as `file` + leading `args`. */
+export function hookShell(platform: string = process.platform): { name: string; file: string; args: string[] } {
+  if (platform !== "win32") return { name: "sh", file: "sh", args: ["-c"] };
+  const bash = findGitBash();
+  if (bash) return { name: "Git Bash", file: bash, args: ["-c"] };
+  return { name: "PowerShell", file: "powershell.exe", args: ["-NoProfile", "-NonInteractive", "-Command"] };
+}
+
+/** The claudegate command of the PreToolUse registration in `raw`, or null. */
+export function registeredCaptureCommand(raw: string): string | null {
+  try {
+    const groups = (JSON.parse(raw) as { hooks?: { PreToolUse?: unknown } })?.hooks?.PreToolUse;
+    if (!Array.isArray(groups)) return null;
+    for (const g of groups as HookGroup[]) {
+      if (!Array.isArray(g?.hooks)) continue;
+      for (const x of g.hooks) {
+        if (typeof x?.command === "string" && x.command.includes("claudegate")) return x.command;
+      }
+    }
+  } catch { /* unparseable → nothing we can run */ }
+  return null;
+}
 
 /**
  * Pure decision logic for the ~/.claude/settings.json registration write.
@@ -446,6 +514,8 @@ export function defaultPythonCommand(platform: string = process.platform): strin
 export class HookInstaller {
   private readonly isWindows = process.platform === "win32";
   private pythonCmd = defaultPythonCommand();
+  // Whether pythonCmd came from a probe rather than the default.
+  private pythonProbed = false;
 
   // Health-signal state: last settings.json content the extension has seen
   // (baseline + our own writes), and whether we've already warned this session.
@@ -479,6 +549,23 @@ export class HookInstaller {
 
   private get auditWrapperDest(): string {
     return this.isWindows ? this.auditBatDest : this.auditShDest;
+  }
+
+  /**
+   * The commands settings.json should carry, given its current text. On POSIX
+   * the wrapper path; on Windows the launcher, which names an interpreter. Until
+   * Python has been probed in this activation, whichever interpreter is already
+   * registered stands — otherwise a `python3` install would be "repaired" to
+   * the default `python` on every activation.
+   */
+  private commandsFor(raw: string): { hook: string; audit: string } {
+    if (!this.isWindows) return { hook: this.hookWrapperDest, audit: this.auditWrapperDest };
+    let py = this.pythonCmd;
+    if (!this.pythonProbed) {
+      const current = registeredCaptureCommand(raw);
+      py = ["python", "python3"].find((c) => windowsLauncher(c, "hook.py") === current) ?? py;
+    }
+    return { hook: windowsLauncher(py, "hook.py"), audit: windowsLauncher(py, "audit.py") };
   }
 
   constructor(
@@ -527,6 +614,7 @@ export class HookInstaller {
       try {
         child_process.execSync(`${cmd} --version`, { stdio: "ignore" });
         this.pythonCmd = cmd;
+        this.pythonProbed = true;
         return;
       } catch { /* try next */ }
     }
@@ -845,10 +933,17 @@ export class HookInstaller {
       raw = null; // genuinely absent → safe to create
     }
 
+    // A Windows registration that is not the launcher yet is about to name an
+    // interpreter, so find out which one works. Failing to is not fatal here:
+    // the default stands, as it does for the wrappers.
+    if (this.isWindows && !this.pythonProbed && registeredCaptureCommand(raw ?? "") !== this.commandsFor(raw ?? "").hook) {
+      try { this.ensurePythonAvailable(); } catch { /* keep the default */ }
+    }
+    const commands = this.commandsFor(raw ?? "");
     // Register the audit hook only once its wrapper exists: an entry pointing
     // at a missing audit.sh would fail on every Bash call.
-    const auditCommand = fs.existsSync(this.auditWrapperDest) ? this.auditWrapperDest : undefined;
-    const { content, changed, parseError, shapeError } = computeSettingsPatch(raw ?? "", this.hookWrapperDest, auditCommand);
+    const auditCommand = fs.existsSync(this.auditWrapperDest) ? commands.audit : undefined;
+    const { content, changed, parseError, shapeError } = computeSettingsPatch(raw ?? "", commands.hook, auditCommand);
     if (shapeError) {
       this.log.appendLine(
         `[ERROR] ${this.claudeSettingsPath} has a hooks entry that is not the expected shape ` +
@@ -872,7 +967,7 @@ export class HookInstaller {
     }
     if (!changed) return false;
 
-    return this.writeSettingsGuarded(raw, content, auditCommand);
+    return this.writeSettingsGuarded(raw, content, commands.hook, auditCommand);
   }
 
   // The single read that decides fresh-install vs abort. Protected so tests can
@@ -907,7 +1002,7 @@ export class HookInstaller {
    * Back up → write → verify → restore-on-failure. `previousRaw` is null when
    * the file was genuinely absent (nothing to back up, nothing to preserve).
    */
-  private writeSettingsGuarded(previousRaw: string | null, content: string, auditCommand?: string): boolean {
+  private writeSettingsGuarded(previousRaw: string | null, content: string, hookCommand: string, auditCommand?: string): boolean {
     // Resolve symlinks so the temp+rename lands on the real file (keeping the
     // symlink intact) and stays on one filesystem. Falls back to the literal
     // path when realpath fails — notably when the file does not exist yet.
@@ -948,7 +1043,7 @@ export class HookInstaller {
       after = ""; // unreadable → fails verification below, which restores
       this.log.appendLine(`[WARN] could not re-read settings.json after write: ${(err as Error).message}`);
     }
-    const problem = verifySettingsContent(after, previousRaw ?? "", this.hookWrapperDest, auditCommand);
+    const problem = verifySettingsContent(after, previousRaw ?? "", hookCommand, auditCommand);
     if (problem) {
       this.log.appendLine(`[ERROR] settings.json failed verification after write: ${problem}.`);
       if (backupPath && this.restoreSettingsBackup(backupPath, target)) {
@@ -1062,7 +1157,7 @@ export class HookInstaller {
    * because older versions did snapshot hook config at session start — but the
    * message is now a heads-up, not an outage report.
    *
-   * It judges the CAPTURE registration only (PreToolUse, `hookWrapperDest`).
+   * It judges the CAPTURE registration only (PreToolUse).
    * The audit entries are a measurement aid: a removed or edited audit entry is
    * classified benign and raises no capture warning; the activation repair
    * restores it.
@@ -1080,7 +1175,7 @@ export class HookInstaller {
       // clear an active trust-invalidation (which would drop the persistent
       // status-bar warning while running sessions are still untrusted).
       if (current === this.lastKnownSettingsRaw) return;
-      const kind = classifySettingsChange(this.lastKnownSettingsRaw ?? "", current, this.hookWrapperDest);
+      const kind = classifySettingsChange(this.lastKnownSettingsRaw ?? "", current, this.commandsFor(current).hook);
       this.lastKnownSettingsRaw = current;
 
       if (kind === "benign") {
@@ -1089,7 +1184,7 @@ export class HookInstaller {
         // and if an earlier change had raised the warning, the registration is
         // correct again, so clear it. A warning that only Setup Hook or a window
         // reload could dismiss outlived the problem it described.
-        if (this.trustInvalidated && isRegistrationCorrect(current, this.hookWrapperDest)) {
+        if (this.trustInvalidated && isRegistrationCorrect(current, this.commandsFor(current).hook)) {
           this.trustInvalidated = false;
           this.trustWarningShown = false;
           this.fireHealth();
@@ -1162,20 +1257,32 @@ export class HookInstaller {
       detail: auditWrapperOk ? undefined : "run Setup Hook" });
 
     if (scriptOk) {
+      // Run the command settings.json registers, in the shell Claude Code uses.
+      // Running hook.py directly stayed green while the registered command
+      // failed on every edit (issue #2). Unregistered → the script itself.
+      //
       // Smoke-test the hook against a throwaway cwd that matches no workspace
       // root, then delete the session file it creates so verification doesn't
       // pollute ~/.claudegate/sessions.
       let runOk = true; let runDetail: string | undefined;
+      let runner = this.pythonCmd;
       const probeDir = path.join(os.tmpdir(), `claudegate-verify-${crypto.randomBytes(4).toString("hex")}`);
       try {
-        child_process.execSync(`${this.pythonCmd} "${this.hookPyDest}"`, {
+        const command = registeredCaptureCommand(this.readSettingsRaw());
+        const shell = hookShell();
+        if (command) runner = shell.name;
+        const [file, args] = command
+          ? [shell.file, [...shell.args, command]]
+          : [this.pythonCmd, [this.hookPyDest]];
+        child_process.execFileSync(file, args, {
+          timeout: 30000,
           input: JSON.stringify({ tool_name: "Write", cwd: probeDir, tool_input: { file_path: "test.txt" } }),
           stdio: ["pipe", "ignore", "pipe"],
         });
       } catch (err) {
         runOk = false;
         const d = (err as { stderr?: Buffer }).stderr?.toString().trim();
-        runDetail = `crashes under ${this.pythonCmd}${d ? `: ${d.split("\n").pop()}` : ""}`;
+        runDetail = `fails in ${runner}${d ? `: ${d.split("\n").pop()}` : ""}`;
       } finally {
         // Mirror hook.py's hashing (normcase + abspath, lower-case on Windows).
         const resolved = path.resolve(probeDir);
