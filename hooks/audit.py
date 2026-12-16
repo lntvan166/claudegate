@@ -226,7 +226,14 @@ def scan_changed(roots, since_ms: int, budget_ms: float = SCAN_BUDGET_MS,
     changed: list = []
     seen = 0
     for top in tops:
-        if top in skip:
+        # A resolved skip path never equals an entry below a root spelled through
+        # a symlink (macOS: /var/… is /private/var/…), so respell those inside
+        # this root the way the walk will spell them.
+        real_top = _norm(os.path.realpath(top))
+        top_skip = skip if real_top == top else skip | {
+            _norm(os.path.join(top, os.path.relpath(p, real_top)))
+            for p in skip if _inside(p, real_top)}
+        if top in top_skip:
             continue
         try:
             dev = os.stat(top).st_dev
@@ -250,7 +257,7 @@ def scan_changed(roots, since_ms: int, budget_ms: float = SCAN_BUDGET_MS,
                                 continue
                             p = entry.path
                             np = os.path.normcase(p)
-                            if np in skip:
+                            if np in top_skip:
                                 continue
                             sub_root, sub_pats = ex_root, pats
                             if np in registered:

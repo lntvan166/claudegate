@@ -15,6 +15,8 @@ import unittest
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 HOOK = os.path.join(HERE, "..", "hook.py")
+sys.path.insert(0, HERE)
+from timing import best_of, limit  # noqa: E402
 
 
 def _load_hook_module():
@@ -794,12 +796,9 @@ class CdAwareResolutionTest(unittest.TestCase):
     def test_worst_case_command_stays_off_the_hot_path(self):
         # A backstop for the quadratic, not a benchmark: the threshold is loose
         # enough not to flake and tight enough to catch the 120 ms shape.
-        import time
         worst = " && ".join("cd d" for _ in range(hook.MAX_COMMAND_CHARS // 8))
-        start = time.perf_counter()
-        hook.paths_from_command(worst[: hook.MAX_COMMAND_CHARS], self.tmp)
-        elapsed = time.perf_counter() - start
-        self.assertLess(elapsed, 0.09, "cd tracking went quadratic: %.3fs" % elapsed)
+        elapsed = best_of(3, lambda: hook.paths_from_command(worst[: hook.MAX_COMMAND_CHARS], self.tmp))
+        self.assertLess(elapsed, limit(0.09), "cd tracking went quadratic: %.3fs" % elapsed)
 
     def test_cd_alone_writes_nothing(self):
         self.assertEqual([], paths("cd sub", self.tmp))
@@ -897,7 +896,7 @@ class HeredocFeederTest(unittest.TestCase):
         start = time.perf_counter()
         hook.paths_from_command(cmd, "/w")
         elapsed = time.perf_counter() - start
-        self.assertLess(elapsed, 0.15, "heredoc feeder lookup went quadratic: %.3fs" % elapsed)
+        self.assertLess(elapsed, limit(0.15), "heredoc feeder lookup went quadratic: %.3fs" % elapsed)
 
     def test_body_still_never_steers_the_cwd_or_defines_variables(self):
         cmd = "python3 - <<'PY'\nT=/elsewhere\ncd sub\nPY\nsed -i 's/a/b/' \"$T\"/x.go"
@@ -1045,13 +1044,10 @@ class UnresolvedVariableTest(unittest.TestCase):
 
     def test_many_assignments_stay_off_the_hot_path(self):
         # A dict snapshot per segment copied a growing env 20,000 times.
-        import time
         cmd = "".join("A%d=x;" % i for i in range(20000))[: hook.MAX_COMMAND_CHARS - 20]
         cmd += "\nsed -i s/a/b/ f.go"
-        start = time.perf_counter()
-        hook.paths_from_command(cmd, "/w")
-        elapsed = time.perf_counter() - start
-        self.assertLess(elapsed, 0.09, "env tracking went quadratic: %.3fs" % elapsed)
+        elapsed = best_of(3, lambda: hook.paths_from_command(cmd, "/w"))
+        self.assertLess(elapsed, limit(0.09), "env tracking went quadratic: %.3fs" % elapsed)
 
     def test_speculative_words_are_never_reported(self):
         _c, unresolved = hook.scan_targets(
@@ -1410,7 +1406,7 @@ class DeletionTest(unittest.TestCase):
         _files, overflow = hook._walk_files(big)
         elapsed = time.perf_counter() - start
         self.assertTrue(overflow)
-        self.assertLess(elapsed, 0.05, "walk did not stop at the cap: %.3fs" % elapsed)
+        self.assertLess(elapsed, limit(0.05), "walk did not stop at the cap: %.3fs" % elapsed)
 
     def test_many_operands_stay_off_the_hot_path(self):
         # Each operand is a stat or two; a 64 KiB `rm a b c …` must not pay
@@ -1422,7 +1418,7 @@ class DeletionTest(unittest.TestCase):
             start = time.perf_counter()
             hook.paths_from_command(cmd, self.tmp)
             elapsed = time.perf_counter() - start
-            self.assertLess(elapsed, 0.09, "operand checks went unbounded: %.3fs" % elapsed)
+            self.assertLess(elapsed, limit(0.09), "operand checks went unbounded: %.3fs" % elapsed)
 
     def test_deletion_alone_does_not_switch_on_speculation(self):
         # `docs/notes.md` exists but is only mentioned: rm names a.go alone.
@@ -1670,7 +1666,7 @@ class ShellCaptureEndToEndTest(unittest.TestCase):
             "tool_input": {"command": command},
         })
         subprocess.run([sys.executable, HOOK], input=payload, text=True,
-                       env=dict(os.environ, HOME=self.home), check=True)
+                       env=dict(os.environ, HOME=self.home, USERPROFILE=self.home), check=True)
 
     def session(self):
         with open(self.session_file) as f:
@@ -1759,7 +1755,7 @@ class ShellCaptureEndToEndTest(unittest.TestCase):
             "tool_input": {"file_path": "app.go"},
         })
         subprocess.run([sys.executable, HOOK], input=payload, text=True,
-                       env=dict(os.environ, HOME=self.home), check=True)
+                       env=dict(os.environ, HOME=self.home, USERPROFILE=self.home), check=True)
         self.assertEqual("v0", self.session()["files"][target]["originalContent"])
 
 
@@ -1878,7 +1874,7 @@ class ShellCaptureEndToEndTest(unittest.TestCase):
         payload = json.dumps({"tool_name": "Edit", "cwd": self.root, "session_id": "s1",
                               "tool_input": {"file_path": big}})
         subprocess.run([sys.executable, HOOK], input=payload, text=True,
-                       env=dict(os.environ, HOME=self.home), check=True)
+                       env=dict(os.environ, HOME=self.home, USERPROFILE=self.home), check=True)
         self.assertIn("skip-too-large", self.log())
         self.assertFalse(os.path.exists(self.session_file))
 
@@ -1895,7 +1891,7 @@ class ShellCaptureEndToEndTest(unittest.TestCase):
             "tool_name": "Bash", "cwd": self.root, "tool_input": {},
         })
         subprocess.run([sys.executable, HOOK], input=payload, text=True,
-                       env=dict(os.environ, HOME=self.home), check=True)
+                       env=dict(os.environ, HOME=self.home, USERPROFILE=self.home), check=True)
         self.assertFalse(os.path.exists(self.session_file))
 
 

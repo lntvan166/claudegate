@@ -31,7 +31,7 @@ class HookLogTest(unittest.TestCase):
             "tool_input": {"file_path": rel}, "session_id": "s",
         })
         subprocess.run([sys.executable, HOOK], input=payload, text=True,
-                       env=dict(os.environ, HOME=self.home), check=True)
+                       env=dict(os.environ, HOME=self.home, USERPROFILE=self.home), check=True)
 
     def enable_log(self):
         open(self.sentinel, "w").close()
@@ -110,7 +110,7 @@ class HookLogTest(unittest.TestCase):
             "tool_input": {"command": command}, "session_id": "s",
         })
         subprocess.run([sys.executable, HOOK], input=payload, text=True,
-                       env=dict(os.environ, HOME=self.home), check=True)
+                       env=dict(os.environ, HOME=self.home, USERPROFILE=self.home), check=True)
 
     def log_lines(self, event):
         with open(self.logfile, encoding="utf-8") as f:

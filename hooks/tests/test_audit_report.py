@@ -4,6 +4,7 @@ import shutil
 import sys
 import tempfile
 import unittest
+from unittest import mock
 from datetime import datetime, timedelta, timezone
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -23,16 +24,14 @@ def line(at, **kw):
 class ReportTest(unittest.TestCase):
     def setUp(self):
         self.home = tempfile.mkdtemp()
-        self.old = os.environ.get("HOME")
-        os.environ["HOME"] = self.home
+        # expanduser reads USERPROFILE on Windows, HOME elsewhere.
+        env = mock.patch.dict(os.environ, {"HOME": self.home, "USERPROFILE": self.home})
+        env.start()
+        self.addCleanup(env.stop)
         self.d = os.path.join(self.home, ".claudegate", "audit")
         os.makedirs(self.d)
 
     def tearDown(self):
-        if self.old is None:
-            os.environ.pop("HOME", None)
-        else:
-            os.environ["HOME"] = self.old
         shutil.rmtree(self.home, ignore_errors=True)
 
     def write(self, name, lines):

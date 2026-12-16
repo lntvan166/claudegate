@@ -28,7 +28,7 @@ class AuditInflightTest(unittest.TestCase):
 
     def run_hook(self, payload):
         return subprocess.run([sys.executable, HOOK], input=json.dumps(payload), text=True,
-                              capture_output=True, env=dict(os.environ, HOME=self.home))
+                              capture_output=True, env=dict(os.environ, HOME=self.home, USERPROFILE=self.home))
 
     def bash(self, command, **extra):
         p = {"tool_name": "Bash", "cwd": self.root, "session_id": "s",
