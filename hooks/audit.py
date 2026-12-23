@@ -44,6 +44,7 @@ UNCERTAIN_AFTER_MS = 10000      # a longer call makes its misses uncertain
 SCAN_BUDGET_MS = 150            # hard stop for the walk
 RUN_BUDGET_MS = 300             # hard stop for the whole run (walk + git)
 MAX_CAPTURE_BYTES = 2 * 1024 * 1024   # hook.py does not capture larger files
+MAX_SESSION_BYTES = 100 * 1024 * 1024 # hook.py sets larger sessions aside; never read one
 LIST_CAP = 200                  # entries kept per list in a line
 NESTED_ROOTS_CAP = 5            # registered roots inside cwd also scanned
 DEADLINE_EVERY = 256            # entries between deadline checks
@@ -404,13 +405,18 @@ class Sessions:
             self.names = set()
         self.raw: dict = {}
         self.index: dict = {}
+        self.skipped = False      # a session was too large to look in
         self.fold = os.path.normcase("A") == "a"     # case-insensitive paths
 
     def _raw(self, name: str) -> bytes:
         if name not in self.raw:
             try:
                 with open(os.path.join(self.dir, name), "rb") as f:
-                    data = f.read()
+                    if os.fstat(f.fileno()).st_size > MAX_SESSION_BYTES:
+                        self.skipped = True
+                        data = b""
+                    else:
+                        data = f.read()
             except OSError:
                 data = b""
             self.raw[name] = data.lower() if self.fold else data
@@ -626,8 +632,9 @@ def classify(changed: list, record: dict, roots: list, since_ms: int, duration_m
             b["outOfScope"] += 1
         elif implicit:
             b["implicit"] += 1
-        elif long_call or p in unchecked:
-            # Git ran out of time for it: it may be ignored, so not a miss.
+        elif long_call or p in unchecked or sessions.skipped:
+            # Git ran out of time for it, so it may be ignored; or it may be
+            # pending in a session too large to read. Not provably a miss.
             b["uncertain"].append(p)
         else:
             b["missed"].append(p)

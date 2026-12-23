@@ -70,6 +70,21 @@ class HookBaselineTest(unittest.TestCase):
     def read_entry(self):
         return self.read_session()["files"][self.file]
 
+    def test_oversized_session_is_set_aside_and_capture_goes_on(self):
+        with open(self.file, "w") as f:
+            f.write("v0")
+        size = 100 * 1024 * 1024 + 1
+        with open(self.session_file, "wb") as f:
+            f.truncate(size)            # sparse
+        self.run_hook()
+        self.assertEqual(self.read_entry()["originalContent"], "v0")
+        d = os.path.join(self.claudegate, "oversized")
+        moved = os.listdir(d)
+        self.assertEqual(len(moved), 1)
+        stem = os.path.basename(self.session_file)[:-len(".json")]
+        self.assertTrue(moved[0].startswith(stem + "."))
+        self.assertEqual(os.path.getsize(os.path.join(d, moved[0])), size)
+
     def test_new_file_records_current_as_original(self):
         with open(self.file, "w") as f:
             f.write("v0")

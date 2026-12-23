@@ -254,6 +254,32 @@ def worktree_root_for_file(file_path: str, best_root: str) -> str | None:
 # files{} before it writes (see mergeFreshCaptures), so a hook capture survives
 # even an unlocked collision.
 
+# A session larger than this is never parsed: json.load needs about twice the
+# file size in memory, on every edit, in every running Claude session. One user
+# had a 2.69 GB file (captures made before MAX_CAPTURE_BYTES existed), which the
+# extension could not read either, so nothing ever shrank it (issue #5).
+MAX_SESSION_BYTES = 100 * 1024 * 1024
+
+
+def set_aside_oversized(session_file: str) -> None:
+    """Move a session over MAX_SESSION_BYTES to ~/.claudegate/oversized/, so
+    capture goes on in a new one. Moved, never deleted: it holds baselines the
+    user has not reviewed. The extension tells them where it went. Raises when
+    the move fails — loading the file instead is what must not happen."""
+    try:
+        size = os.stat(session_file).st_size
+    except OSError:
+        return
+    if size <= MAX_SESSION_BYTES:
+        return
+    dest_dir = os.path.join(CLAUDEGATE_DIR, "oversized")
+    os.makedirs(dest_dir, mode=0o700, exist_ok=True)
+    stem = os.path.splitext(os.path.basename(session_file))[0]
+    dest = os.path.join(dest_dir, "%s.%d.json" % (stem, int(time.time() * 1000)))
+    os.replace(session_file, dest)
+    log_event("session-set-aside", "%s %d" % (dest, size))
+
+
 def load_session(session_file: str) -> dict | None:
     try:
         with open(session_file, "r", encoding="utf-8") as f:
@@ -2751,6 +2777,7 @@ def _commit_one(session_file: str, items: list, session_id, captured_at: str) ->
     # write (and vice-versa). Fail-open: acquire_lock returns None on timeout.
     fd, lock_path = acquire_lock(session_file)
     try:
+        set_aside_oversized(session_file)
         session = load_session(session_file) or new_session()
         changed = []
         already = []

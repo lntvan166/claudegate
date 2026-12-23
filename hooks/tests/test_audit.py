@@ -188,6 +188,15 @@ class AuditClassifyTest(AuditTestBase):
         line = self.one()
         self.assertEqual((line["covered"], line["missed"]), (1, []))
 
+    def test_oversized_session_is_not_read(self):
+        a = self.put("a.go", changed=True)
+        with open(os.path.join(self.cg, "sessions", md5(self.root) + ".json"), "wb") as f:
+            f.truncate(100 * 1024 * 1024 + 1)     # sparse
+        self.record()
+        audit.run(self.payload())
+        row = self.one()
+        self.assertEqual((row["missed"], row["uncertain"]), ([], [a]))
+
     def test_pending_in_worktree_session_is_covered(self):
         wt = os.path.join(self.root, "wt")
         a = self.put("wt/a.go", changed=True)
