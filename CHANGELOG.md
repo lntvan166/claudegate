@@ -7,6 +7,20 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 ---
 
+## [1.18.2] — 2026-12-23
+
+### Fixed
+
+- **A very large review session no longer uses gigabytes of memory.** Files over 2 MB stopped being captured in 1.18.0, but the ones captured earlier stayed in the session. One session grew to 2.69 GB, and the hook loaded all of it on every edit ([#5](https://github.com/lntvan166/claudegate/issues/5)). A session over 100 MB is now moved to `~/.claudegate/oversized/` and capture goes on in a new one. With a file that size, the hook now peaks at 23 MB.
+- **Old pending entries over 2 MB are removed from the review.** The extension does this when it loads an oversized session, and names the files it removed.
+- **Windows: capture works when Python is only available as `py`.** `python` is often a Microsoft Store shortcut that runs nothing, so the hook failed on every edit. ClaudeGate now also tries `py -3`, and at startup it replaces a registered Python that does not run.
+- **Windows: you are told when Python 3 is missing.** The status bar, the Settings panel and an error message now say that Claude's changes are not being captured. Before, the setup looked healthy.
+
+### Notes
+
+- **Removed or moved entries can no longer be rejected from the panel.** Your project files are not changed. A session that was moved aside is never deleted: ClaudeGate shows where it is each time it starts, until you delete it.
+- **No need to re-run Setup Hook.** The new `hook.py` and `audit.py` are copied over automatically.
+
 ## [1.18.1] — 2026-12-16
 
 ### Fixed
