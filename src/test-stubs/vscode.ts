@@ -87,3 +87,4 @@ export const commands = {
   },
   registerCommand: (_id: string, _cb: (...a: unknown[]) => unknown) => new Disposable(() => {}),
 };
+export const env = { openExternal: async (_uri: unknown): Promise<boolean> => true };

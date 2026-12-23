@@ -171,6 +171,9 @@ export class SettingsTreeProvider implements vscode.TreeDataProvider<SettingsIte
         } else if (!s.registered) {
           ti.description = "Not registered";
           ti.iconPath = new vscode.ThemeIcon("warning");
+        } else if (this.hookInstaller.getHealth() === "no-python") {
+          ti.description = "Python 3 not found";
+          ti.iconPath = new vscode.ThemeIcon("error");
         } else if (!s.upToDate) {
           ti.description = "Update available";
           ti.iconPath = new vscode.ThemeIcon("warning");
