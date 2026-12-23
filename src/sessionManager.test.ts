@@ -452,6 +452,57 @@ function readSession(sp: string): any {
   console.log("ok - oversized session self-heals (trims oldest accepted)");
 }
 
+// #5: baselines over the hook's 2 MB cap, captured before it existed, are
+// removed; the rest of the review stays and the files on disk are untouched.
+{
+  const { ws, sp } = newEnv();
+  const at = new Date().toISOString();
+  const files: Record<string, unknown> = {};
+  const put = (name: string, originalContent: string | null) => {
+    const p = path.join(ws, name);
+    fs.writeFileSync(p, "NEW");
+    files[p] = { originalContent, reviewStatus: "pending", capturedAt: at };
+    return p;
+  };
+  const small = put("small.ts", "OLD");
+  const created = put("created.ts", null);
+  const atCap = put("at-cap.sql", "x".repeat(2 * 1024 * 1024));
+  const big = put("dump.sql", "x".repeat(2 * 1024 * 1024 + 1));
+  const accented = put("accented.sql", "é".repeat(1024 * 1024 + 1)); // over in bytes only
+  fs.mkdirSync(path.dirname(sp), { recursive: true });
+  fs.writeFileSync(sp, JSON.stringify({ sessionId: "t", status: "active", files, accepted: [], rejected: {} }));
+  const sm = new SessionManager(fakeLog, ws);
+  sm.startWatching();
+  const kept = [small, created, atCap].sort();
+  assert.deepEqual(Object.keys(sm.getSession()!.files).sort(), kept);
+  assert.deepEqual(Object.keys(readSession(sp).files).sort(), kept, "and on disk, not merged back");
+  assert.equal(fs.readFileSync(big, "utf-8"), "NEW");
+  assert.equal(fs.readFileSync(accented, "utf-8"), "NEW");
+  sm.stopWatching();
+  console.log("ok - pending baselines over 2 MB are removed from an old session");
+}
+
+// A session past Node's string limit is moved aside, not deleted.
+{
+  const { ws, sp } = newEnv();
+  fs.mkdirSync(path.dirname(sp), { recursive: true });
+  fs.writeFileSync(sp, "");
+  fs.truncateSync(sp, 0x1fffffe8 + 1); // sparse
+  const lines: string[] = [];
+  const sm = new SessionManager({ appendLine: (l: string) => lines.push(l) } as any, ws);
+  sm.startWatching();
+  sm.stopWatching();
+  const dir = path.join(path.dirname(sp), "..", "oversized");
+  const moved = fs.readdirSync(dir);
+  assert.equal(moved.length, 1);
+  assert.ok(moved[0].startsWith(path.basename(sp, ".json") + "."));
+  assert.equal(fs.statSync(path.join(dir, moved[0])).size, 0x1fffffe8 + 1);
+  assert.ok(!fs.existsSync(sp));
+  assert.ok(lines.some((l) => l.includes("set aside") && l.includes(moved[0])), "the user is told where");
+  fs.rmSync(dir, { recursive: true });
+  console.log("ok - an unreadable session is moved aside and reported");
+}
+
 (async () => {
   const { ws, sp } = newEnv();
   const noop = path.join(ws, "noop.go");

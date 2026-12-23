@@ -100,6 +100,11 @@ Per-workspace session file at `~/.claudegate/sessions/<md5(workspacePath)>.json`
 **`excludeCleanupDone` (one-time latch):**
 - Set once `SessionManager.cleanupExcludedOnce()` has removed every pending entry matching `claudegate.exclude` — the backlog pre-1.16.0 hooks captured and the panel only hid. It runs on the first load of a session without the flag and never again, so an entry hidden by a pattern added *later* stays in the session and returns if the pattern is removed (the promise "Exclude This Folder" makes). `mergeFreshCaptures` ORs it across writers; `hook.py` preserves it on rewrite and sets it on sessions it creates, since it never captures excluded files.
 
+**Size limits (issue #5: a 2.69 GB session made every hook run take gigabytes):**
+- `hook.py` never parses a session over `MAX_SESSION_BYTES` (100 MB; `json.load` needs about twice the file). It moves it to `~/.claudegate/oversized/<hash>.<ms>.json` (logged `session-set-aside`) and starts a new one. `audit.py` never reads one either; that call's misses are `uncertain`.
+- The extension can read up to Node's string limit (~512 MB). Past it, it moves the file the same way. Below it, `dropLargePending()` removes pending entries whose baseline is over the 2 MB capture cap and names them.
+- A set-aside file is never deleted by us. The extension reports it once per activation until the user deletes it.
+
 **Session lifecycle:**
 - `status: active` — session has pending files.
 - `status: reviewed` — set automatically when `files` is empty.

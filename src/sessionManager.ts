@@ -39,8 +39,16 @@ const SESSION_SIZE_WARN_BYTES = 2_000_000;
 // to this byte budget (oldest-first) so the panel self-heals instead of relying
 // on the user to clear history manually. Kept under the warn threshold to leave
 // room for pending/rejected entries. Only the accepted log is ever trimmed —
-// pending entries are unreviewed baselines and are never dropped automatically.
+// pending entries are unreviewed baselines and are never dropped to fit a budget
+// (only those over MAX_BASELINE_BYTES are, which the hook no longer captures).
 const MAX_ACCEPTED_BYTES = 1_500_000;
+// hook.py's MAX_CAPTURE_BYTES. Hooks before 1.18.0 had no cap, and their
+// captures stayed in the session; one user's 17 of them made it 2.69 GB (#5).
+const MAX_BASELINE_BYTES = 2 * 1024 * 1024;
+// Node cannot hold a longer string, so a larger file can be neither read nor
+// healed here. Below it we load and shrink the file, which keeps the review;
+// hook.py, which cannot afford to, sets aside anything over 100 MB.
+const MAX_READABLE_BYTES = 0x1fffffe8;
 
 /**
  * The canonical session file path for a workspace/worktree root. Mirrors hook.py:
@@ -65,6 +73,7 @@ export class SessionManager {
   private watcher: fs.FSWatcher | null = null;
   private reconcileTimer: ReturnType<typeof setTimeout> | null = null;
   private oversizeWarned = false; // popup fires at most once per activation
+  private readonly setAsideWarned = new Set<string>(); // files already reported this activation
   private corruptWarned = false;  // corruption popup fires at most once per activation
 
   private readonly _onSessionChange = new vscode.EventEmitter<Session | null>();
@@ -536,7 +545,75 @@ export class SessionManager {
     this.log.appendLine(`[INFO] ` + "Session cleared.");
   }
 
+  // A session no one can read any more is moved to ~/.claudegate/oversized/
+  // (never deleted: it holds unreviewed baselines), as hook.py does.
+  private setAsideUnreadable(): void {
+    try {
+      if (fs.statSync(this.sessionPath).size <= MAX_READABLE_BYTES) return;
+      const dir = path.join(this.claudegateDir, "oversized");
+      fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+      const stem = path.basename(this.sessionFilename, ".json");
+      fs.renameSync(this.sessionPath, path.join(dir, `${stem}.${Date.now()}.json`));
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException).code !== "ENOENT") {
+        this.log.appendLine(`[WARN] Could not set the oversized session aside: ${(err as Error).message}`);
+      }
+    }
+  }
+
+  // Say where this workspace's set-aside sessions are, whoever moved them. Each
+  // is reported once per activation until the user deletes it.
+  private warnSetAside(): void {
+    const dir = path.join(this.claudegateDir, "oversized");
+    const stem = path.basename(this.sessionFilename, ".json");
+    let names: string[];
+    try { names = fs.readdirSync(dir); } catch { return; }
+    for (const name of names) {
+      if (!name.startsWith(`${stem}.`) || this.setAsideWarned.has(name)) continue;
+      this.setAsideWarned.add(name);
+      const file = path.join(dir, name);
+      this.log.appendLine(`[WARN] An oversized review session was set aside: ${file}`);
+      const shown = vscode.window.showWarningMessage(
+        "Claude Gate: this workspace's review session was too large to load, so it was moved aside and a new one started. " +
+        "Changes that were pending in it are no longer listed; your files are untouched. " +
+        `Delete the old session when you don't need it: ${file}`,
+        "Show File"
+      );
+      void Promise.resolve(shown).then((choice) => {
+        if (choice === "Show File") void vscode.commands.executeCommand("revealFileInOS", vscode.Uri.file(file));
+      });
+    }
+  }
+
+  // Remove pending entries whose baseline is over the capture cap. Only called
+  // for a session already flagged as oversized. Returns how many were removed.
+  private dropLargePending(): number {
+    if (!this.session) return 0;
+    const pruned = new Map<string, string | undefined>();
+    for (const [filePath, entry] of Object.entries(this.session.files)) {
+      const text = entry.originalContent;
+      // A UTF-16 unit is at most 3 UTF-8 bytes, so most entries need no count.
+      if (text === null || text.length * 3 <= MAX_BASELINE_BYTES) continue;
+      if (Buffer.byteLength(text, "utf-8") <= MAX_BASELINE_BYTES) continue;
+      pruned.set(filePath, entry.capturedAt);
+      delete this.session.files[filePath];
+      this.log.appendLine(`[INFO] Removed pending entry over 2 MB (file on disk unchanged): ${filePath}`);
+    }
+    if (pruned.size === 0) return 0;
+    this.persist({ prunedFiles: pruned });
+    const names = [...pruned.keys()].map((p) => path.basename(p));
+    const list = names.slice(0, 3).join(", ") + (names.length > 3 ? ` and ${names.length - 3} more` : "");
+    this.oversizeWarned = true; // this message already covers the size
+    vscode.window.showWarningMessage(
+      `Claude Gate: removed ${names.length} pending file${names.length === 1 ? "" : "s"} larger than 2 MB from the review ` +
+      `(${list}). They made the session too large. The files on disk are unchanged; the full list is in the Output channel.`
+    );
+    return pruned.size;
+  }
+
   private loadSession(): void {
+    this.setAsideUnreadable();
+    this.warnSetAside();
     let raw: string;
     try {
       raw = fs.readFileSync(this.sessionPath, "utf-8");
@@ -565,7 +642,7 @@ export class SessionManager {
       this.pruneOutOfWorkspaceEntries();
       this.cleanupExcludedOnce();
       if (changed) this.persist();
-      if (oversized) this.healOversized();
+      if (oversized && (this.dropLargePending() === 0 || this.checkSessionSize())) this.healOversized();
     } catch (err) {
       // The file exists but does not parse → corruption (external, since our own
       // writes are atomic). Do NOT discard a good in-memory session; surface it
