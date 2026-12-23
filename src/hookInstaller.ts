@@ -482,16 +482,17 @@ export interface HookStatus {
   upToDate: boolean;
 }
 
-export type HookHealth = "ok" | "not-installed" | "not-registered" | "stale" | "trust-invalidated";
+export type HookHealth = "ok" | "not-installed" | "not-registered" | "no-python" | "stale" | "trust-invalidated";
 
 export interface VerifyCheck { label: string; ok: boolean; detail?: string; }
 
 // Map install status + the runtime trust-invalidation signal to one health
 // state. Install problems win (a missing hook can't be "trust-invalidated");
-// then registration; then a mid-session settings.json change; then staleness.
-export function hookHealthFrom(status: HookStatus, trustInvalidated: boolean): HookHealth {
+// then registration; then a missing interpreter; then a mid-session settings.json change; then staleness.
+export function hookHealthFrom(status: HookStatus, trustInvalidated: boolean, pythonMissing = false): HookHealth {
   if (!status.scriptInstalled) return "not-installed";
   if (!status.registered) return "not-registered";
+  if (pythonMissing) return "no-python"; // registered, but every call fails
   if (trustInvalidated) return "trust-invalidated";
   if (!status.upToDate) return "stale";
   return "ok";
@@ -509,6 +510,13 @@ const HOOK_SETTINGS_WARNED_KEY = "claudegate.hookSettingsWarned";
  *  `python` on Windows (python3 there is usually the Store stub), else `python3`. */
 export function defaultPythonCommand(platform: string = process.platform): string {
   return platform === "win32" ? "python" : "python3";
+}
+
+/** Interpreters to try, best first. On Windows `py -3` comes last: a python.org
+ *  install without "Add python.exe to PATH" has only that launcher, while
+ *  `python`/`python3` are then the Microsoft Store stubs, which exit non-zero. */
+export function pythonCandidates(platform: string = process.platform): string[] {
+  return platform === "win32" ? ["python", "python3", "py -3"] : ["python3"];
 }
 
 export class HookInstaller {
@@ -530,6 +538,9 @@ export class HookInstaller {
   // the rest of the activation, so its error pop-up shows at most once rather
   // than on every window focus. setup() (an explicit action) clears it.
   private pythonMissingLatched = false;
+  // The last probe found no Python, so the registered hook cannot run.
+  private pythonMissing = false;
+  private pythonWarned = false;
   private readonly _onHealthChange = new vscode.EventEmitter<HookHealth>();
   readonly onHealthChange = this._onHealthChange.event;
 
@@ -563,7 +574,7 @@ export class HookInstaller {
     let py = this.pythonCmd;
     if (!this.pythonProbed) {
       const current = registeredCaptureCommand(raw);
-      py = ["python", "python3"].find((c) => windowsLauncher(c, "hook.py") === current) ?? py;
+      py = pythonCandidates("win32").find((c) => windowsLauncher(c, "hook.py") === current) ?? py;
     }
     return { hook: windowsLauncher(py, "hook.py"), audit: windowsLauncher(py, "audit.py") };
   }
@@ -575,7 +586,7 @@ export class HookInstaller {
 
   async setup(): Promise<void> {
     try {
-      this.ensurePythonAvailable();
+      this.probePython();
       fs.mkdirSync(this.claudegateDir, { recursive: true });
       persistWorkspaceRoots();
 
@@ -598,6 +609,7 @@ export class HookInstaller {
       const action = await vscode.window.showInformationMessage(message, "Verify Setup");
       if (action === "Verify Setup") this.verify();
     } catch (err) {
+      this.fireHealth();
       this.log.appendLine(`[ERROR] Setup failed: ${(err as Error).message}`);
       vscode.window.showErrorMessage(
         `Claude Gate setup failed: ${(err as Error).message}`
@@ -607,20 +619,86 @@ export class HookInstaller {
 
   // Protected so tests can simulate a machine without Python.
   protected ensurePythonAvailable(): void {
-    // On Windows try 'python' first (typical install), then 'python3'.
-    // On macOS/Linux only 'python3' is checked to preserve existing behaviour.
-    const candidates = this.isWindows ? ["python", "python3"] : ["python3"];
-    for (const cmd of candidates) {
-      try {
-        child_process.execSync(`${cmd} --version`, { stdio: "ignore" });
-        this.pythonCmd = cmd;
-        this.pythonProbed = true;
-        return;
-      } catch { /* try next */ }
+    for (const cmd of pythonCandidates()) {
+      if (!this.runsPython(cmd)) continue;
+      this.pythonCmd = cmd;
+      this.pythonProbed = true;
+      return;
     }
     throw new Error(
-      "Python 3 is required but not found. Install it from https://python.org and try again."
+      "Python 3 is required but not found. Install it from https://python.org" +
+        (this.isWindows ? ' (tick "Add python.exe to PATH"), restart VS Code,' : "") + " and try again."
     );
+  }
+
+  /** Whether `cmd` is a Python 3 that really runs. `-I` is what the launcher
+   *  uses, and Python 2 rejects it. Protected so tests can fake a machine. */
+  protected runsPython(cmd: string): boolean {
+    try {
+      child_process.execSync(`${cmd} -I -c "import runpy"`, {
+        stdio: "ignore",
+        timeout: 15000,
+        // Only look: the Python install manager's `py` would otherwise
+        // download a runtime when it has none.
+        env: { ...process.env, PYTHON_MANAGER_AUTOMATIC_INSTALL: "false" },
+      });
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  // ensurePythonAvailable, remembering the outcome for the health state.
+  private probePython(): void {
+    try {
+      this.ensurePythonAvailable();
+      this.pythonMissing = false;
+    } catch (err) {
+      this.pythonMissing = true;
+      throw err;
+    }
+  }
+
+  /**
+   * Once per activation, on Windows: does the interpreter the registration
+   * names still run? The launcher carries its name, so a registration can look
+   * right while every call prints "Python was not found" (the Store stub) and
+   * captures nothing. A working one is kept; otherwise the probe picks another,
+   * which syncSettingsIfNeeded() then registers. Windows only: on a Mac without
+   * the developer tools, running `python3` pops up an install dialog.
+   */
+  checkPython(): void {
+    if (!this.isWindows || this.pythonProbed || this.pythonMissing) return;
+    const current = registeredCaptureCommand(this.readSettingsRaw());
+    if (current === null) return; // not registered: Setup Hook will probe
+    const named = pythonCandidates().find((c) => windowsLauncher(c, "hook.py") === current);
+    if (named && this.runsPython(named)) {
+      this.pythonCmd = named;
+      this.pythonProbed = true;
+      return;
+    }
+    try {
+      this.probePython();
+    } catch (err) {
+      this.log.appendLine(`[WARN] ${(err as Error).message}`);
+      this.fireHealth();
+      this.warnPythonMissing();
+    }
+  }
+
+  // At most once per activation; the status chip keeps saying it afterwards.
+  private warnPythonMissing(): void {
+    if (this.pythonWarned) return;
+    this.pythonWarned = true;
+    const shown = vscode.window.showErrorMessage(
+      "Claude Gate: Python 3 was not found, so Claude's changes are NOT being captured. Install Python 3" +
+        (this.isWindows ? ' (tick "Add python.exe to PATH")' : "") +
+        ", then restart VS Code and Claude Code.",
+      "Get Python"
+    );
+    void Promise.resolve(shown).then((choice) => {
+      if (choice === "Get Python") void vscode.env.openExternal(vscode.Uri.parse("https://www.python.org/downloads/"));
+    });
   }
 
   private hashFile(filePath: string): string {
@@ -691,7 +769,7 @@ export class HookInstaller {
     fs.mkdirSync(this.claudegateDir, { recursive: true });
 
     try {
-      this.ensurePythonAvailable();
+      this.probePython();
       this.installHookPy();
       this.installHookWrapper();
     } catch (err) {
@@ -706,9 +784,8 @@ export class HookInstaller {
       }
       this.pythonMissingLatched = true;
       this.log.appendLine(`[WARN] Hook sync: ${(err as Error).message}`);
-      void vscode.window.showErrorMessage(
-        "Claude Gate: Hook script updated but wrapper needs Python. Run 'Setup Hook'."
-      );
+      this.fireHealth();
+      this.warnPythonMissing();
       return installedHash === null ? "installed" : "updated";
     }
 
@@ -795,7 +872,7 @@ export class HookInstaller {
   }
 
   getHealth(): HookHealth {
-    return hookHealthFrom(this.getStatus(), this.trustInvalidated);
+    return hookHealthFrom(this.getStatus(), this.trustInvalidated, this.pythonMissing);
   }
 
   /**
@@ -852,8 +929,9 @@ export class HookInstaller {
   private installHookWrapper(): void {
     if (this.isWindows) {
       // .bat wrapper — uses the python executable found during setup and the
-      // absolute path to hook.py so the script works regardless of cwd.
-      const bat = `@echo off\n"${this.pythonCmd}" "${this.hookPyDest}"\n`;
+      // absolute path to hook.py so the script works regardless of cwd. The
+      // command is not quoted: `"py -3"` would name one file.
+      const bat = `@echo off\n${this.pythonCmd} "${this.hookPyDest}"\n`;
       fs.writeFileSync(this.hookBatDest, bat, "utf-8");
     } else {
       const sh = `#!/usr/bin/env bash\n${this.pythonCmd} "$HOME/.claudegate/hook.py"\n`;
@@ -870,7 +948,7 @@ export class HookInstaller {
     if (this.isWindows) {
       const auditBat =
         `@echo off\nif not exist "${this.auditPyDest}" exit /b 0\n` +
-        `"${this.pythonCmd}" "${this.auditPyDest}"\n`;
+        `${this.pythonCmd} "${this.auditPyDest}"\n`;
       fs.writeFileSync(this.auditBatDest, auditBat, "utf-8");
     } else {
       const auditSh =
@@ -937,7 +1015,7 @@ export class HookInstaller {
     // interpreter, so find out which one works. Failing to is not fatal here:
     // the default stands, as it does for the wrappers.
     if (this.isWindows && !this.pythonProbed && registeredCaptureCommand(raw ?? "") !== this.commandsFor(raw ?? "").hook) {
-      try { this.ensurePythonAvailable(); } catch { /* keep the default */ }
+      try { this.probePython(); } catch { this.warnPythonMissing(); /* keep the default */ }
     }
     const commands = this.commandsFor(raw ?? "");
     // Register the audit hook only once its wrapper exists: an entry pointing
@@ -1266,6 +1344,7 @@ export class HookInstaller {
       // pollute ~/.claudegate/sessions.
       let runOk = true; let runDetail: string | undefined;
       let runner = this.pythonCmd;
+      const [python, ...pythonArgs] = this.pythonCmd.split(" ");
       const probeDir = path.join(os.tmpdir(), `claudegate-verify-${crypto.randomBytes(4).toString("hex")}`);
       try {
         const command = registeredCaptureCommand(this.readSettingsRaw());
@@ -1273,7 +1352,7 @@ export class HookInstaller {
         if (command) runner = shell.name;
         const [file, args] = command
           ? [shell.file, [...shell.args, command]]
-          : [this.pythonCmd, [this.hookPyDest]];
+          : [python, [...pythonArgs, this.hookPyDest]];
         child_process.execFileSync(file, args, {
           timeout: 30000,
           input: JSON.stringify({ tool_name: "Write", cwd: probeDir, tool_input: { file_path: "test.txt" } }),

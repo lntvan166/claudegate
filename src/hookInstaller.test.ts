@@ -19,6 +19,7 @@ import {
   AUDIT_EVENTS,
   AUDIT_COMMAND_SHAPE,
   HookInstaller,
+  registeredCaptureCommand,
   windowsLauncher,
   defaultPythonCommand,
 } from "./hookInstaller";
@@ -1246,7 +1247,62 @@ async function testNoPythonSyncLatches(): Promise<void> {
   console.log("ok - a sync without Python writes the audit wrapper and errors once per activation");
 }
 
+// A Windows machine where only `works` runs, driven from any OS.
+function withWindows(works: string[], registered: string, body: (i: HookInstaller, settings: () => string, errors: string[]) => void): void {
+  const { home, settingsPath } = tempSettingsHome();
+  const cg = path.join(home, ".claudegate");
+  fs.mkdirSync(cg, { recursive: true });
+  fs.writeFileSync(path.join(cg, "hook.py"), "");
+  fs.writeFileSync(settingsPath, computeSettingsPatch("", registered).content, "utf-8");
+  class FakeWindows extends HookInstaller {
+    protected runsPython(cmd: string): boolean { return works.includes(cmd); }
+  }
+  const platform = Object.getOwnPropertyDescriptor(process, "platform")!;
+  const win = vscode.window as unknown as { showErrorMessage: (...args: unknown[]) => unknown };
+  const original = win.showErrorMessage;
+  const errors: string[] = [];
+  win.showErrorMessage = (m: unknown) => { errors.push(String(m)); return undefined; };
+  Object.defineProperty(process, "platform", { ...platform, value: "win32" });
+  try {
+    body(new FakeWindows(NO_CONTEXT, NO_LOG), () => registeredCaptureCommand(fs.readFileSync(settingsPath, "utf-8"))!, errors);
+  } finally {
+    Object.defineProperty(process, "platform", platform);
+    win.showErrorMessage = original;
+    fs.rmSync(home, { recursive: true, force: true });
+  }
+}
+
+// `python` is the Microsoft Store stub, as reported from the field.
+function testWindowsPythonProbe(): void {
+  const L = (c: string) => windowsLauncher(c, "hook.py");
+  const bat = "C:\\Users\\me\\.claudegate\\hook.bat";
+  for (const from of [L("python"), bat]) {
+    withWindows(["py -3"], from, (i, settings, errors) => {
+      i.checkPython();
+      assert.equal(i.syncSettingsIfNeeded(), true, "re-registered with the interpreter that runs");
+      assert.equal(settings(), L("py -3"));
+      assert.deepEqual(errors, []);
+    });
+    withWindows([], from, (i, settings, errors) => {
+      i.checkPython();
+      i.syncSettingsIfNeeded();
+      i.checkPython();
+      assert.equal(errors.length, 1, "says so, once");
+      assert.match(errors[0], /NOT being captured/);
+      assert.equal(i.getHealth(), "no-python", "and the chip stays");
+      assert.equal(settings(), L("python"));
+    });
+  }
+  withWindows(["python", "python3", "py -3"], L("py -3"), (i, settings) => {
+    i.checkPython();
+    assert.equal(i.syncSettingsIfNeeded(), false, "a working registration is left alone");
+    assert.equal(settings(), L("py -3"));
+  });
+  console.log("ok - Windows: falls back to py -3, and reports a machine without Python");
+}
+
 void (async () => {
+  testWindowsPythonProbe();
   await testHookSyncHeals();
   await testNoPythonSyncLatches();
   await testMissingAuditWrapperHeals();

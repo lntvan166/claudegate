@@ -284,6 +284,8 @@ export function activate(context: vscode.ExtensionContext): void {
     void hookInstaller
       .syncHookIfNeeded()
       .then(() => {
+        // Before the repair: it may pick another interpreter to register.
+        hookInstaller.checkPython();
         // Repair an EXISTING registration whose matcher or wrapper path has gone
         // stale (a widened tool list — Bash writes — reaches installed users only
         // this way; no user action would ever suggest re-running Setup Hook for
@@ -338,6 +340,7 @@ export function activate(context: vscode.ExtensionContext): void {
     const HEALTH_TEXT: Record<string, string> = {
       "not-installed": "hook not installed",
       "not-registered": "hook not registered",
+      "no-python": "Python 3 not found, changes are not captured",
       "stale": "hook update available",
       "trust-invalidated": "hook config changed",
     };

@@ -73,6 +73,15 @@ for (const s of shells) {
 }
 fs.rmSync(home, { recursive: true, force: true });
 
+// `py -3`, the fallback interpreter, through the same shells.
+if (win) {
+  for (const s of shells) {
+    const r = child_process.spawnSync(s.file, [...s.args, windowsLauncher("py -3", "hook.py")], { input: "{}", encoding: "utf-8", env: { ...process.env, USERPROFILE: os.tmpdir() } });
+    assert.equal(r.status, 0, `${s.name}: ${r.stderr}`);
+  }
+  console.log("ok - the launcher runs with py -3");
+}
+
 // The old registration, through bash: the bug itself.
 if (!win) {
   const old = child_process.spawnSync("bash", ["-c", "C:\\Users\\me\\.claudegate\\hook.bat"], { encoding: "utf-8" });

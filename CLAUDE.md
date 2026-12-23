@@ -699,6 +699,11 @@ from `PreToolUse` **blocks the edit**. `src/hookCommand.test.ts` runs the comman
 through every hook shell of the platform, and **Verify Setup** runs the *registered*
 command in that shell (it used to run `hook.py` directly, so it stayed green
 throughout).
+`python` there may be the Microsoft Store stub ("Python was not found", exit
+non-zero), so `pythonCandidates()` also tries `py -3`, and `checkPython()` runs
+the *registered* interpreter once per activation: a working one is kept, a broken
+one is replaced through `syncSettingsIfNeeded()`. With none at all the health
+state is `no-python` (status chip, Settings panel, one error per activation).
 The `.bat` wrappers are still written, for registrations not migrated yet; the
 silent activation repair migrates them.
 
